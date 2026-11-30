@@ -1,3 +1,16 @@
+<!-- BEGIN CROPS-UPSTREAM-SYNC (do not delete when syncing upstream) -->
+## 同步上游更新 / Syncing upstream — 所有 AI 工具必读（Codex / Claude / Antigravity 等，先读这节，再动手）
+
+> 同一份流程也写在 `UPSTREAM-SYNC.md`（标准版）、`AGENTS.md`（Codex / Cursor）、`CLAUDE.md`（Claude Code）、`GEMINI.md`（Antigravity / Gemini）里，各工具会自动读自己那份；内容冲突时以 `UPSTREAM-SYNC.md` 为准。
+>
+> - 本仓库是 `cropxs/Aidoku`，公开 fork；唯一上游是 `https://github.com/Aidoku/Aidoku`（`upstream` remote，分支 `main`）。
+> - 父级和根上游都是 `Aidoku/Aidoku`，网页 Sync fork 直接同步根上游；本地同步按 `UPSTREAM-SYNC.md` 走。
+> - **提交隐私红线：每次提交的作者邮箱只能用 `245668095+cropxs@users.noreply.github.com`（姓名 `cropxs`），禁止用真实邮箱；提交前确认 GitHub 设置里 “Keep my email addresses private” 已打开，提交后必须验证作者邮箱是匿名地址。禁止在仓库里写真实邮箱、真实姓名和其他账号名。详见 `UPSTREAM-SYNC.md` 的隐私红线一节。**
+> - `main` 是干净的上游快照，没有二改；**真正的二改在 `feature/reader-memory-skip-toolbar` 分支**（阅读器工具栏、Webtoon 内存与跳章，19 提交、16 个文件），不要在 `main` 上改二改代码。
+> - 标准步骤：`git fetch upstream` → `main` fast-forward 合并上游 → 二改分支 `git rebase main` → 验证 → `git push --force-with-lease`（禁止 `--force`）。冲突拿不准就停下来问用户，不要删二改代码。
+
+<!-- END CROPS-UPSTREAM-SYNC -->
+
 # Aidoku
 
 A free and open source manga reading application for iOS, iPadOS, and macOS.
