@@ -70,7 +70,7 @@ actor SyncTombstoneStore {
         persist()
     }
 
-    func recordLibraryRemoved(_ ids: [MangaIdentifier], nowMs: Int64 = Self.nowMs()) {
+    func recordLibraryRemoved(_ ids: [MangaIdentifier], nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         for id in ids {
             state.library["\(id.sourceKey)::\(id.mangaKey)"] = nowMs
@@ -86,7 +86,7 @@ actor SyncTombstoneStore {
         }
     }
 
-    func recordCategoryRemoved(_ title: String, nowMs: Int64 = Self.nowMs()) {
+    func recordCategoryRemoved(_ title: String, nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         state.categories[title] = nowMs
         persist()
@@ -99,7 +99,7 @@ actor SyncTombstoneStore {
         }
     }
 
-    func recordHistoryRemoved(_ chapterIds: [ChapterIdentifier], nowMs: Int64 = Self.nowMs()) {
+    func recordHistoryRemoved(_ chapterIds: [ChapterIdentifier], nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         for id in chapterIds {
             state.history["\(id.sourceKey)::\(id.mangaKey)::\(id.chapterKey)"] = nowMs
@@ -115,13 +115,13 @@ actor SyncTombstoneStore {
         }
     }
 
-    func recordTrackRemoved(trackerId: String, mangaId: MangaIdentifier, nowMs: Int64 = Self.nowMs()) {
+    func recordTrackRemoved(trackerId: String, mangaId: MangaIdentifier, nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         state.tracks["\(trackerId)::\(mangaId.sourceKey)::\(mangaId.mangaKey)"] = nowMs
         persist()
     }
 
-    func recordSourceListRemoved(_ url: String, nowMs: Int64 = Self.nowMs()) {
+    func recordSourceListRemoved(_ url: String, nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         state.sourceLists[url] = nowMs
         persist()
@@ -134,7 +134,7 @@ actor SyncTombstoneStore {
         }
     }
 
-    func recordSourceRemoved(_ sourceKey: String, isCustom: Bool, nowMs: Int64 = Self.nowMs()) {
+    func recordSourceRemoved(_ sourceKey: String, isCustom: Bool, nowMs: Int64 = SyncTombstoneStore.nowMs()) {
         loadIfNeeded()
         if isCustom {
             state.customSources[sourceKey] = nowMs
@@ -678,9 +678,9 @@ enum AidokuSyncDataBridge {
             // Library & Manga
             if !overwriteExisting {
                 for (key, _) in payload.libraryTombstones where payload.library[key] == nil {
-                    let parts = key.split(separator: "::", maxSplits: 1).map(String.init)
-                    if parts.count == 2 {
-                        let id = MangaIdentifier(sourceKey: parts[0], mangaKey: parts[1])
+                    let parts = key.components(separatedBy: "::")
+                    if parts.count >= 2 {
+                        let id = MangaIdentifier(sourceKey: parts[0], mangaKey: parts.dropFirst().joined(separator: "::"))
                         CoreDataManager.shared.removeManga(mangaId: id, context: context)
                         CoreDataManager.shared.removeChapters(mangaId: id, context: context)
                         CoreDataManager.shared.removeTracks(mangaId: id, context: context)
@@ -735,9 +735,13 @@ enum AidokuSyncDataBridge {
             // History + lightweight chapter stubs
             if !overwriteExisting {
                 for (key, _) in payload.historyTombstones where payload.history[key] == nil {
-                    let parts = key.split(separator: "::", maxSplits: 2).map(String.init)
-                    if parts.count == 3 {
-                        let cid = ChapterIdentifier(sourceKey: parts[0], mangaKey: parts[1], chapterKey: parts[2])
+                    let parts = key.components(separatedBy: "::")
+                    if parts.count >= 3 {
+                        let cid = ChapterIdentifier(
+                            sourceKey: parts[0],
+                            mangaKey: parts[1],
+                            chapterKey: parts.dropFirst(2).joined(separator: "::")
+                        )
                         if let existing = CoreDataManager.shared.getHistory(chapterId: cid, context: context) {
                             context.delete(existing)
                         }
@@ -779,11 +783,11 @@ enum AidokuSyncDataBridge {
             // Trackers
             if !overwriteExisting {
                 for (key, _) in payload.trackTombstones where payload.trackItems[key] == nil {
-                    let parts = key.split(separator: "::", maxSplits: 2).map(String.init)
-                    if parts.count == 3 {
+                    let parts = key.components(separatedBy: "::")
+                    if parts.count >= 3 {
                         CoreDataManager.shared.removeTrack(
                             trackerId: parts[0],
-                            mangaId: .init(sourceKey: parts[1], mangaKey: parts[2]),
+                            mangaId: .init(sourceKey: parts[1], mangaKey: parts.dropFirst(2).joined(separator: "::")),
                             context: context
                         )
                     }
