@@ -5,10 +5,11 @@
 //  Created by Skitty on 7/23/22.
 //
 
-import UIKit
+import AidokuRunner
+import Combine
 import LocalAuthentication
 import SwiftUI
-import AidokuRunner
+import UIKit
 
 class LibraryViewController: OldMangaCollectionViewController {
     let viewModel = LibraryViewModel()
@@ -36,6 +37,13 @@ class LibraryViewController: OldMangaCollectionViewController {
         titleKey: "MANGA_UPDATES",
         sharesBackground: false
     )
+    private lazy var syncBarButton = makeBarButton(
+        systemName: "icloud.and.arrow.up",
+        action: #selector(triggerGitHubSync),
+        titleKey: "GITHUB_SYNC",
+        sharesBackground: false
+    )
+    private var syncCancellables = Set<AnyCancellable>()
 
     private func makeBarButton(systemName: String? = nil, action: Selector?, titleKey: String, sharesBackground: Bool = true) -> UIBarButtonItem {
         let item = UIBarButtonItem(
@@ -264,6 +272,7 @@ class LibraryViewController: OldMangaCollectionViewController {
         registerDownloadsNotifications()
         registerSettingsNotifications()
         registerHistoryNotifications()
+        registerGitHubSyncObservers()
 
         // lock library when moving to background
         addObserver(forName: UIApplication.willResignActiveNotification) { [weak self] _ in
@@ -555,7 +564,7 @@ extension LibraryViewController {
             }
             items.append(mangaUpdatesButton)
             navigationItem.rightBarButtonItems = items
-            navigationItem.leftBarButtonItem = nil
+            updateSyncNavbarItem()
             Task { @MainActor in
                 if await DownloadManager.shared.hasQueuedDownloads() {
                     let index = (navigationItem.rightBarButtonItems?.count ?? 1) - 1
@@ -714,6 +723,52 @@ extension LibraryViewController {
         viewController.navigationItem.largeTitleDisplayMode = .never
         viewController.navigationItem.title = NSLocalizedString("MANGA_UPDATES")
         navigationController?.pushViewController(viewController, animated: true)
+    }
+
+    private func registerGitHubSyncObservers() {
+        let sync = GitHubSyncManager.shared
+        Publishers.CombineLatest4(sync.$hasToken, sync.$isSyncing, sync.$lastError, sync.$lastSyncAt)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateSyncNavbarItem()
+            }
+            .store(in: &syncCancellables)
+    }
+
+    private func updateSyncNavbarItem() {
+        guard !isEditing else { return }
+        let sync = GitHubSyncManager.shared
+        guard sync.hasToken else {
+            navigationItem.leftBarButtonItem = nil
+            return
+        }
+        if sync.isSyncing {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            let item = UIBarButtonItem(customView: spinner)
+            navigationItem.leftBarButtonItem = item
+        } else {
+            let iconName: String
+            if sync.lastError != nil {
+                iconName = "exclamationmark.icloud"
+            } else if sync.lastSyncAt != nil {
+                iconName = "checkmark.icloud"
+            } else {
+                iconName = "icloud.and.arrow.up"
+            }
+            syncBarButton.image = UIImage(systemName: iconName)
+            syncBarButton.tintColor = sync.lastError != nil ? .systemRed : nil
+            navigationItem.leftBarButtonItem = syncBarButton
+        }
+    }
+
+    @objc private func triggerGitHubSync() {
+        let sync = GitHubSyncManager.shared
+        guard !sync.isSyncing else { return }
+        Task {
+            if !sync.enabled { sync.enabled = true }
+            await sync.syncNow()
+        }
     }
 
     @objc func removeSelectedFromLibrary() {

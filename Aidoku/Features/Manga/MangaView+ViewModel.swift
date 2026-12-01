@@ -50,7 +50,17 @@ extension MangaView {
 
         @Published var chapterTitleDisplayMode: ChapterTitleDisplayMode
 
+        @Published var crossSourceProgressSuggestion: CrossSourceProgressSuggestion?
+        @Published var dismissedCrossSourceSuggestion = false
+
         @Published var error: Error?
+
+        struct CrossSourceProgressSuggestion: Equatable {
+            let entry: LibraryMangaIndexEntry
+            let sourceName: String
+            let targetChapter: AidokuRunner.Chapter
+            let chapterNumberText: String
+        }
 
         private var fetchedDetails = false
         private var markedOpened = false
@@ -439,6 +449,77 @@ extension MangaView.ViewModel {
         await loadDownloadStatus()
         updateReadButton()
         initialDataLoaded = true
+        await checkCrossSourceProgressSuggestion()
+    }
+
+    func checkCrossSourceProgressSuggestion() async {
+        guard
+            readingHistory.isEmpty,
+            !dismissedCrossSourceSuggestion,
+            !chapters.isEmpty,
+            let match = await LibraryIndexStore.shared.findBestProgressMatch(
+                forTitle: manga.title,
+                excluding: manga.identifier
+            ),
+            let targetChNum = match.latestChapterNumber
+        else {
+            crossSourceProgressSuggestion = nil
+            return
+        }
+
+        let targetChapter = chapters.first(where: { $0.chapterNumber == targetChNum })
+            ?? chapters.filter({ ($0.chapterNumber ?? -1) <= targetChNum && ($0.chapterNumber ?? -1) >= 0 })
+                .max(by: { ($0.chapterNumber ?? -1) < ($1.chapterNumber ?? -1) })
+        guard let targetChapter else { return }
+
+        let chDisplay = targetChNum.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(targetChNum)) : String(targetChNum)
+        let sourceName = SourceManager.shared.store.source(for: match.sourceId)?.name ?? match.sourceId
+        crossSourceProgressSuggestion = CrossSourceProgressSuggestion(
+            entry: match,
+            sourceName: sourceName,
+            targetChapter: targetChapter,
+            chapterNumberText: chDisplay
+        )
+    }
+
+    func applyCrossSourceProgress() async {
+        guard let suggestion = crossSourceProgressSuggestion else { return }
+        let targetNum = suggestion.targetChapter.chapterNumber ?? -1
+        var chaptersToComplete = chapters.filter {
+            guard let num = $0.chapterNumber else { return false }
+            return num < targetNum
+        }
+        if suggestion.entry.latestReadCompleted == true {
+            chaptersToComplete.append(suggestion.targetChapter)
+        }
+        if !chaptersToComplete.isEmpty {
+            await markRead(chapters: chaptersToComplete)
+        }
+        if suggestion.entry.latestReadCompleted != true,
+           let page = suggestion.entry.latestReadPage,
+           page > 1 {
+            let cid = ChapterIdentifier(
+                sourceKey: manga.sourceKey,
+                mangaKey: manga.key,
+                chapterKey: suggestion.targetChapter.key
+            )
+            await HistoryManager.shared.setProgress(
+                chapterId: cid,
+                chapter: suggestion.targetChapter,
+                progress: page,
+                totalPages: suggestion.entry.latestReadTotal,
+                completed: false
+            )
+        }
+        await loadHistory()
+        updateReadButton()
+        dismissedCrossSourceSuggestion = true
+        crossSourceProgressSuggestion = nil
+    }
+
+    func dismissCrossSourceSuggestion() {
+        dismissedCrossSourceSuggestion = true
+        crossSourceProgressSuggestion = nil
     }
 
     func fetchDownloadedChapters() async {

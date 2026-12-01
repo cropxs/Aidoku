@@ -904,6 +904,7 @@ extension BackupManager {
         let categories = AppSettings.backups.autoBackups.categories.get()
         let settings = AppSettings.backups.autoBackups.settings.get()
         let sourceLists = AppSettings.backups.autoBackups.sourceLists.get()
+        let sourcePackages = AppSettings.backups.autoBackups.sourcePackages.get()
         let sensitiveSettings = AppSettings.backups.autoBackups.sensitiveSettings.get()
 
         await self.saveNewBackup(
@@ -919,7 +920,8 @@ extension BackupManager {
                 categories: categories,
                 settings: settings,
                 sourceLists: sourceLists,
-                sensitiveSettings: sensitiveSettings
+                sensitiveSettings: sensitiveSettings,
+                sourcePackages: sourcePackages
             )
         )
 

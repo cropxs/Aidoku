@@ -835,3 +835,4 @@
 "DUPLICATE_MANGA_ALERT_TITLE" = "发现同名漫画";
 "DUPLICATE_MANGA_ALERT_MESSAGE" = "该漫画已加入过书架，再次添加可导致重复，是否确定继续添加？";
 "CONTINUE_ADDING" = "继续添加";
+"GITHUB_SYNC" = "GitHub 同步";

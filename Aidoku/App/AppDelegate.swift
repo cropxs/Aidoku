@@ -144,7 +144,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 "Reader.textLineSpacing": 8,
                 "Reader.textHorizontalPadding": 24,
                 "Reader.textTheme": "default",
-                "Reader.textAppearance": "system"
+                "Reader.textAppearance": "system",
+
+                "Advanced.diskCacheSizeLimitMB": "500"
             ]
         )
         AppSettings.registerDefaults()
@@ -180,7 +182,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }()
             let dataCache = try? DataCache(name: "app.aidoku.Aidoku.datacache") // disk cache
             let imageCache = Nuke.ImageCache() // memory cache
-            dataCache?.sizeLimit = 500 * 1024 * 1024
+            let cacheLimitMB = UserDefaults.standard.string(forKey: "Advanced.diskCacheSizeLimitMB").flatMap(Int.init) ?? 500
+            dataCache?.sizeLimit = max(cacheLimitMB, 100) * 1024 * 1024
             imageCache.costLimit = 100 * 1024 * 1024
             $0.dataCache = dataCache
             $0.imageCache = imageCache

@@ -326,7 +326,7 @@ extension MangaManager {
     }
 
     /// Checks whether a manga with the same normalized title already exists in the library
-    /// and asks the user to confirm before adding a duplicate entry.
+    /// and asks the user to confirm before adding a duplicate entry, offering quick jump to existing entry.
     @MainActor
     static func confirmAddToLibraryIfNeeded(manga: AidokuRunner.Manga) async -> Bool {
         let duplicates = await LibraryIndexStore.shared.findDuplicates(
@@ -337,12 +337,38 @@ extension MangaManager {
         guard let delegate = UIApplication.shared.appDelegate, delegate.topViewController != nil else {
             return true
         }
+
+        let entries = await LibraryIndexStore.shared.allEntries()
+        let entriesByKey = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0) })
+        let summaryLines = duplicates.prefix(3).map { dup -> String in
+            let full = entriesByKey[dup.key] ?? dup
+            let sourceName = SourceManager.shared.store.source(for: full.sourceId)?.name ?? full.sourceId
+            if let chNum = full.latestChapterNumber {
+                let chStr = chNum.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(chNum)) : String(chNum)
+                return "• \(sourceName)（已读至第 \(chStr) 话）"
+            } else if let chTitle = full.latestChapterTitle, !chTitle.isEmpty {
+                return "• \(sourceName)（\(chTitle)）"
+            }
+            return "• \(sourceName)"
+        }
+        let message = NSLocalizedString("DUPLICATE_MANGA_ALERT_MESSAGE")
+            + "\n\n书架已有记录：\n"
+            + summaryLines.joined(separator: "\n")
+
+        let primaryDuplicate = duplicates[0]
+
         return await withCheckedContinuation { continuation in
             delegate.presentAlert(
                 title: NSLocalizedString("DUPLICATE_MANGA_ALERT_TITLE"),
-                message: NSLocalizedString("DUPLICATE_MANGA_ALERT_MESSAGE"),
+                message: message,
                 actions: [
                     UIAlertAction(title: NSLocalizedString("CANCEL"), style: .cancel) { _ in
+                        continuation.resume(returning: false)
+                    },
+                    UIAlertAction(title: "查看书架已有漫画", style: .default) { _ in
+                        Task { @MainActor in
+                            Self.openExistingLibraryManga(primaryDuplicate)
+                        }
                         continuation.resume(returning: false)
                     },
                     UIAlertAction(title: NSLocalizedString("CONTINUE_ADDING"), style: .default) { _ in
@@ -351,6 +377,21 @@ extension MangaManager {
                 ]
             )
         }
+    }
+
+    @MainActor
+    private static func openExistingLibraryManga(_ entry: LibraryMangaIndexEntry) {
+        let source = SourceManager.shared.store.source(for: entry.sourceId)
+        let stored = CoreDataManager.shared.getManga(mangaId: entry.identifier)?.toNewManga()
+        let targetManga = stored ?? AidokuRunner.Manga(
+            sourceKey: entry.sourceId,
+            key: entry.mangaId,
+            title: entry.title,
+            cover: entry.cover
+        )
+        let nav = UIApplication.shared.appDelegate?.navigationController
+        let vc = MangaViewController(source: source, manga: targetManga, parent: nav?.topViewController)
+        nav?.pushViewController(vc, animated: true)
     }
 }
 

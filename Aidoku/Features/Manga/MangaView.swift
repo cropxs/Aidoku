@@ -61,6 +61,10 @@ struct MangaView: View {
             List(selection: $selectedChapters) {
                 headerView
 
+                if let suggestion = viewModel.crossSourceProgressSuggestion {
+                    crossSourceProgressBanner(suggestion)
+                }
+
                 if let error = viewModel.error {
                     ErrorView(
                         error: error,
@@ -326,6 +330,46 @@ extension MangaView {
             .environmentObject(path)
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         }
+        .listRowInsets(.zero)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder
+    func crossSourceProgressBanner(_ suggestion: ViewModel.CrossSourceProgressSuggestion) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到同名漫画阅读进度")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(suggestion.sourceName) 已读至第 \(suggestion.chapterNumberText) 话")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button("同步进度") {
+                Task {
+                    await viewModel.applyCrossSourceProgress()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button {
+                viewModel.dismissCrossSourceSuggestion()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
         .listRowInsets(.zero)
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)

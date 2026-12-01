@@ -3,6 +3,7 @@
 //  Aidoku
 //
 //  Horizontal swipe-to-scrub gesture linked with the reader progress slider.
+//  Single-finger horizontal swipe in vertical/webtoon modes; two-finger horizontal swipe in LTR/RTL paged modes.
 //
 
 import UIKit
@@ -19,11 +20,23 @@ extension ReaderViewController {
         if let existing = horizontalScrubPanGesture {
             view.removeGestureRecognizer(existing)
         }
+        if let existingTwoFinger = twoFingerHorizontalScrubPanGesture {
+            view.removeGestureRecognizer(existingTwoFinger)
+        }
+
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleHorizontalScrub(_:)))
+        pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         view.addGestureRecognizer(pan)
         horizontalScrubPanGesture = pan
+
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleHorizontalScrub(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.delegate = self
+        view.addGestureRecognizer(twoFingerPan)
+        twoFingerHorizontalScrubPanGesture = twoFingerPan
     }
 
     func cancelHorizontalScrubAutoHide() {
@@ -32,11 +45,21 @@ extension ReaderViewController {
         horizontalScrubState.revealedBottomBarForScrub = false
     }
 
-    private var supportsHorizontalScrub: Bool {
+    private var supportsSingleFingerHorizontalScrub: Bool {
         if reader is ReaderWebtoonViewController || reader is ReaderTextViewController {
             return true
         }
         if reader is ReaderPagedViewController && readingMode == .vertical {
+            return true
+        }
+        return false
+    }
+
+    private var supportsTwoFingerHorizontalScrub: Bool {
+        if reader is ReaderPagedViewController && (readingMode == .ltr || readingMode == .rtl) {
+            return true
+        }
+        if reader is ReaderPagedTextViewController {
             return true
         }
         return false
@@ -53,8 +76,10 @@ extension ReaderViewController {
     }
 
     func shouldBeginHorizontalScrub(_ pan: UIPanGestureRecognizer) -> Bool {
+        let isSingleFinger = pan === horizontalScrubPanGesture
+        let isTwoFinger = pan === twoFingerHorizontalScrubPanGesture
         guard
-            supportsHorizontalScrub,
+            (isSingleFinger && supportsSingleFingerHorizontalScrub) || (isTwoFinger && supportsTwoFingerHorizontalScrub),
             !isSwitchingChapter,
             !isReaderContentZoomed,
             (toolbarView.totalPages ?? 0) > 1
@@ -79,10 +104,14 @@ extension ReaderViewController {
         by otherGestureRecognizer: UIGestureRecognizer,
         gestureRecognizer: UIGestureRecognizer
     ) -> Bool {
+        let isSingle = gestureRecognizer === horizontalScrubPanGesture && supportsSingleFingerHorizontalScrub
+        let isTwo = gestureRecognizer === twoFingerHorizontalScrubPanGesture
+            && supportsTwoFingerHorizontalScrub
+            && otherGestureRecognizer.numberOfTouches >= 2
         guard
-            gestureRecognizer === horizontalScrubPanGesture,
-            supportsHorizontalScrub,
+            isSingle || isTwo,
             otherGestureRecognizer !== horizontalScrubPanGesture,
+            otherGestureRecognizer !== twoFingerHorizontalScrubPanGesture,
             otherGestureRecognizer is UIPanGestureRecognizer
         else {
             return false

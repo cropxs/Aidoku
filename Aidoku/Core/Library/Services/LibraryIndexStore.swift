@@ -54,11 +54,29 @@ actor LibraryIndexStore {
     private init() {}
 
     nonisolated static func normalizeTitle(_ title: String) -> String {
-        let compatibility = title.precomposedStringWithCompatibilityMapping
+        let simplified = title.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? title
+        var normalized = simplified.precomposedStringWithCompatibilityMapping
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        let collapsed = compatibility.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return collapsed
+
+        // Strip trailing bracketed annotations like "(全彩)", "[完结]", "【高清】" when a core title remains
+        let bracketSuffixPattern = #"\s*[\(\[【][^\)】\]]+[\)\]】]\s*$"#
+        while let range = normalized.range(of: bracketSuffixPattern, options: .regularExpression) {
+            let candidate = String(normalized[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.isEmpty else { break }
+            normalized = candidate
+        }
+
+        // Strip common trailing status suffixes like " - 完结" / " - 连载中"
+        let statusSuffixPattern = #"\s*[-–—]\s*(完结|已完结|连载中|未完|completed|ongoing)\s*$"#
+        if let range = normalized.range(of: statusSuffixPattern, options: .regularExpression) {
+            let candidate = String(normalized[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty {
+                normalized = candidate
+            }
+        }
+
+        return normalized.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     nonisolated static func makeKey(sourceId: String, mangaId: String) -> String {
@@ -215,6 +233,24 @@ actor LibraryIndexStore {
 
         return entriesByKey.values.filter {
             $0.normalizedTitle == normalized && $0.identifier != mangaId
+        }
+    }
+
+    func findBestProgressMatch(forTitle title: String, excluding mangaId: MangaIdentifier) async -> LibraryMangaIndexEntry? {
+        let matches = await findDuplicates(forTitle: title, excluding: mangaId)
+        let withProgress = matches.compactMap { match -> LibraryMangaIndexEntry? in
+            // Prefer full entry from entriesByKey which carries latestChapter* fields
+            let full = entriesByKey[match.key] ?? match
+            guard full.latestChapterId != nil || full.latestChapterNumber != nil || full.latestVolumeNumber != nil else {
+                return nil
+            }
+            return full
+        }
+        return withProgress.max { lhs, rhs in
+            let lhsCh = lhs.latestChapterNumber ?? -1
+            let rhsCh = rhs.latestChapterNumber ?? -1
+            if lhsCh != rhsCh { return lhsCh < rhsCh }
+            return (lhs.latestReadDate ?? .distantPast) < (rhs.latestReadDate ?? .distantPast)
         }
     }
 

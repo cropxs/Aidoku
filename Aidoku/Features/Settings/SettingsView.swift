@@ -196,6 +196,11 @@ extension SettingsView {
                         }
                     }
                 }
+            case "Advanced.diskCacheSizeLimitMB":
+                let limitMB = UserDefaults.standard.string(forKey: "Advanced.diskCacheSizeLimitMB").flatMap(Int.init) ?? 500
+                if let nukeCache = ImagePipeline.shared.configuration.dataCache as? DataCache {
+                    nukeCache.sizeLimit = max(limitMB, 100) * 1024 * 1024
+                }
             case "Advanced.clearNetworkCache":
                 var totalCacheSize = URLCache.shared.currentDiskUsage
                 if let nukeCache = ImagePipeline.shared.configuration.dataCache as? DataCache {

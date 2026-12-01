@@ -124,6 +124,7 @@ class ReaderViewController: BaseObservingViewController {
         return hud
     }()
     var horizontalScrubPanGesture: UIPanGestureRecognizer?
+    var twoFingerHorizontalScrubPanGesture: UIPanGestureRecognizer?
     var horizontalScrubState = HorizontalScrubState()
 
     private var squeezeTimer: Timer?
@@ -571,6 +572,9 @@ class ReaderViewController: BaseObservingViewController {
         guard currentPage >= 1 else { return }
         Task {
             await updateReadPosition()
+            await MainActor.run {
+                GitHubSyncManager.shared.scheduleSync(delaySeconds: 0.8)
+            }
         }
     }
 
@@ -1856,7 +1860,8 @@ extension ReaderViewController {
 // MARK: - UIGestureRecognizerDelegate
 extension ReaderViewController: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === horizontalScrubPanGesture, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+        if (gestureRecognizer === horizontalScrubPanGesture || gestureRecognizer === twoFingerHorizontalScrubPanGesture),
+           let pan = gestureRecognizer as? UIPanGestureRecognizer {
             return shouldBeginHorizontalScrub(pan)
         }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }

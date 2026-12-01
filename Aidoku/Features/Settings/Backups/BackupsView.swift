@@ -24,6 +24,7 @@ struct BackupsView: View {
     @State private var showTokenSheet = false
     @State private var showIndexSheet = false
     @State private var showRestoreSnapshotAlert = false
+    @State private var showSyncReportAlert = false
     @State private var syncToastMessage: String?
 
     @State private var indexStats: (mangaCount: Int, duplicateGroupCount: Int, withHistoryCount: Int) = (0, 0, 0)
@@ -151,6 +152,23 @@ struct BackupsView: View {
         } message: {
             Text(syncToastMessage ?? "")
         }
+        .alert("上次同步明细", isPresented: $showSyncReportAlert) {
+            Button(NSLocalizedString("OK"), role: .cancel) {}
+        } message: {
+            if let report = sync.lastReport {
+                let bytesStr = ByteCountFormatter.string(fromByteCount: Int64(report.payloadBytes), countStyle: .file)
+                Text(
+                    """
+                    结果：\(report.outcome)
+                    书架漫画：\(report.libraryCount) 部
+                    阅读进度：\(report.historyCount) 条
+                    分类：\(report.categoriesCount) 个 · 漫画源：\(report.sourcesCount) 个
+                    设置项：\(report.settingsCount) 项 · 同步体积：\(bytesStr)
+                    源包变更：上传 \(report.sourcesUploaded) 个 / 安装 \(report.sourcesInstalled) 个
+                    """
+                )
+            }
+        }
         .onAppear {
             sync.syncOnBackupsEnter()
             Task { await reloadIndexStats() }
@@ -179,140 +197,6 @@ struct BackupsView: View {
                         createBackupButton
                     }
                 }
-        }
-    }
-
-    private var githubSyncSection: some View {
-        Section {
-            Toggle(isOn: $sync.enabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("开启 GitHub 云同步")
-                    Text("自动双向合并书架、进度、漫画源与设置（不含封面/缓存）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Button {
-                showTokenSheet = true
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("GitHub Token")
-                        Text(sync.hasToken ? "已绑定 @\(sync.username)，经 zlib 压缩与 SHA-256 校验后存入私有 Gist" : "未绑定，点击设置 Personal Access Token")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(sync.hasToken ? "@\(sync.username)" : "未绑定")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
-                }
-            }
-            .foregroundStyle(.primary)
-
-            if sync.hasToken {
-                Button {
-                    Task {
-                        if !sync.enabled { sync.enabled = true }
-                        await sync.syncNow()
-                        await reloadIndexStats()
-                        if let err = sync.lastError {
-                            syncToastMessage = err
-                        } else if !sync.lastSummary.isEmpty {
-                            syncToastMessage = sync.lastSummary
-                        }
-                    }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(sync.isSyncing ? "正在同步…" : "立即同步")
-                            Text(syncStatusSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(sync.lastError == nil ? Color.secondary : Color.red)
-                        }
-                        Spacer()
-                        if sync.isSyncing {
-                            ProgressView()
-                        } else if sync.lastSyncBytes > 0 {
-                            Text(ByteCountFormatter.string(fromByteCount: Int64(sync.lastSyncBytes), countStyle: .file))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .foregroundStyle(.primary)
-                .disabled(sync.isSyncing)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("云端已缓存漫画源包")
-                        Text("GitHub 已存在相同备份时自动跳过，避免重复上传耗时")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text("\(sync.backedUpSourcesCount) 个")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Toggle(isOn: $sync.includeSensitiveSettings) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("同步敏感设置")
-                        Text("包含图源登录状态、Cookie 与追踪器 Token（仅存于私有 Gist）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            if sync.hasPreSyncSnapshot {
-                Button {
-                    showRestoreSnapshotAlert = true
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("恢复同步前本地快照")
-                        Text("将本机书架与进度回滚到上次云端合并前")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        } header: {
-            Text("GitHub 云同步")
-        }
-    }
-
-    private var libraryIndexSection: some View {
-        Section {
-            Button {
-                showIndexSheet = true
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("书架索引与查重记录")
-                        Text("已索引 \(indexStats.mangaCount) 部漫画 · 含阅读记录 \(indexStats.withHistoryCount) 部")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if indexStats.duplicateGroupCount > 0 {
-                        Text("同名 \(indexStats.duplicateGroupCount) 组")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.orange)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
-                }
-            }
-            .foregroundStyle(.primary)
-        } header: {
-            Text("书架索引")
         }
     }
 
@@ -519,5 +403,153 @@ extension BackupsView {
         vc.popoverPresentationController?.sourceView = sourceView
         vc.popoverPresentationController?.sourceRect = sourceRect
         path.present(vc)
+    }
+
+    var githubSyncSection: some View {
+        Section {
+            Toggle(isOn: $sync.enabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("开启 GitHub 云同步")
+                    Text("自动双向合并书架、进度、漫画源与设置（不含封面/缓存）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                showTokenSheet = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("GitHub Token")
+                        Text(sync.hasToken ? "已绑定 @\(sync.username)，经 zlib 压缩与 SHA-256 校验后存入私有 Gist" : "未绑定，点击设置 Personal Access Token")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(sync.hasToken ? "@\(sync.username)" : "未绑定")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+            }
+            .foregroundStyle(.primary)
+
+            if sync.hasToken {
+                Button {
+                    Task {
+                        if !sync.enabled { sync.enabled = true }
+                        await sync.syncNow()
+                        await reloadIndexStats()
+                        if let err = sync.lastError {
+                            syncToastMessage = err
+                        } else if !sync.lastSummary.isEmpty {
+                            syncToastMessage = sync.lastSummary
+                        }
+                    }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sync.isSyncing ? "正在同步…" : "立即同步")
+                            Text(syncStatusSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(sync.lastError == nil ? Color.secondary : Color.red)
+                        }
+                        Spacer()
+                        if sync.isSyncing {
+                            ProgressView()
+                        } else if sync.lastSyncBytes > 0 {
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(sync.lastSyncBytes), countStyle: .file))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+                .disabled(sync.isSyncing)
+
+                if sync.lastReport != nil {
+                    Button {
+                        showSyncReportAlert = true
+                    } label: {
+                        HStack {
+                            Text("查看上次同步明细")
+                            Spacer()
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("云端已缓存漫画源包")
+                        Text("GitHub 已存在相同备份时自动跳过，避免重复上传耗时")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(sync.backedUpSourcesCount) 个")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Toggle(isOn: $sync.includeSensitiveSettings) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("同步敏感设置")
+                        Text("包含图源登录状态、Cookie 与追踪器 Token（仅存于私有 Gist）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if sync.hasPreSyncSnapshot {
+                Button {
+                    showRestoreSnapshotAlert = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("恢复同步前本地快照")
+                        Text("将本机书架与进度回滚到上次云端合并前")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("GitHub 云同步")
+        }
+    }
+
+    var libraryIndexSection: some View {
+        Section {
+            Button {
+                showIndexSheet = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("书架索引与查重记录")
+                        Text("已索引 \(indexStats.mangaCount) 部漫画 · 含阅读记录 \(indexStats.withHistoryCount) 部")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if indexStats.duplicateGroupCount > 0 {
+                        Text("同名 \(indexStats.duplicateGroupCount) 组")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+            }
+            .foregroundStyle(.primary)
+        } header: {
+            Text("书架索引")
+        }
     }
 }

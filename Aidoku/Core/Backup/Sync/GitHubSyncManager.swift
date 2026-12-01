@@ -134,6 +134,20 @@ final class GitHubSyncManager: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var backedUpSourcesCount: Int = 0
     @Published private(set) var hasPreSyncSnapshot: Bool = false
+    @Published private(set) var lastReport: SyncRunReport?
+
+    struct SyncRunReport: Equatable, Sendable {
+        let date: Date
+        let outcome: String
+        let libraryCount: Int
+        let historyCount: Int
+        let categoriesCount: Int
+        let sourcesCount: Int
+        let settingsCount: Int
+        let sourcesUploaded: Int
+        let sourcesInstalled: Int
+        let payloadBytes: Int
+    }
 
     private var gistId: String?
     private var lastETag: String?
@@ -217,11 +231,12 @@ final class GitHubSyncManager: ObservableObject {
         Task { await performSync(forceFullCheck: false) }
     }
 
-    func scheduleSync() {
+    func scheduleSync(delaySeconds: Double = 2) {
         guard enabled, hasToken else { return }
         debounceTask?.cancel()
+        let nanos = UInt64(max(delaySeconds, 0.2) * 1_000_000_000)
         debounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
             guard let self, !Task.isCancelled else { return }
             await self.performSync(forceFullCheck: false)
         }
@@ -430,6 +445,18 @@ final class GitHubSyncManager: ObservableObject {
                 if let lastContentHash { defaults.set(lastContentHash, forKey: contentHashKey) }
                 defaults.set(lastSyncAt!.timeIntervalSince1970, forKey: lastSyncAtKey)
                 defaults.set(lastSyncBytes, forKey: lastSyncBytesKey)
+                lastReport = SyncRunReport(
+                    date: lastSyncAt!,
+                    outcome: lastSummary,
+                    libraryCount: merged.library.count,
+                    historyCount: merged.history.count,
+                    categoriesCount: merged.categories.count,
+                    sourcesCount: merged.customSources.count + merged.installedSources.count,
+                    settingsCount: merged.prefs.count,
+                    sourcesUploaded: sourceStats.uploaded,
+                    sourcesInstalled: sourceStats.installedFromRemote,
+                    payloadBytes: lastSyncBytes
+                )
                 return
             }
         } catch {

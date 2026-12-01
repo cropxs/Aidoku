@@ -876,6 +876,14 @@ extension Settings {
                     value: .button(.init())
                 ),
                 .init(
+                    key: "Advanced.diskCacheSizeLimitMB",
+                    title: "图片磁盘缓存上限",
+                    value: .select(.init(
+                        values: ["200", "500", "1024", "2048"],
+                        titles: ["200 MB", "500 MB", "1 GB", "2 GB"]
+                    ))
+                ),
+                .init(
                     key: "Advanced.clearNetworkCache",
                     title: NSLocalizedString("CLEAR_NETWORK_CACHE"),
                     value: .button(.init())

@@ -32,6 +32,7 @@ extension BackupsSettings {
                 updates,
                 settings,
                 sourceLists,
+                sourcePackages,
                 sensitiveSettings
             ]
         }
@@ -49,6 +50,7 @@ extension BackupsSettings {
         let updates = SettingsKey<Bool>("AutomaticBackups.updates", default: false)
         let settings = SettingsKey<Bool>("AutomaticBackups.settings", default: true)
         let sourceLists = SettingsKey<Bool>("AutomaticBackups.sourceLists", default: true)
+        let sourcePackages = SettingsKey<Bool>("AutomaticBackups.sourcePackages", default: true)
         let sensitiveSettings = SettingsKey<Bool>("AutomaticBackups.sensitiveSettings", default: false)
     }
 }

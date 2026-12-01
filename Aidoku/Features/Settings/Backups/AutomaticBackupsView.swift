@@ -46,17 +46,16 @@ struct AutomaticBackupsView: View {
                 if enabled.value {
                     Section(NSLocalizedString("LIBRARY")) {
                         toggle(key: AppSettings.backups.autoBackups.libraryEntries.key, title: NSLocalizedString("LIBRARY_ENTRIES"))
-                        toggle(key: AppSettings.backups.autoBackups.chapters.key, title: NSLocalizedString("CHAPTERS"))
-                        toggle(key: AppSettings.backups.autoBackups.tracking.key, title: NSLocalizedString("TRACKING"))
                         toggle(key: AppSettings.backups.autoBackups.history.key, title: NSLocalizedString("HISTORY"))
                         toggle(key: AppSettings.backups.autoBackups.categories.key, title: NSLocalizedString("CATEGORIES"))
+                        toggle(key: AppSettings.backups.autoBackups.tracking.key, title: NSLocalizedString("TRACKING"))
                         toggle(key: AppSettings.backups.autoBackups.readingSessions.key, title: NSLocalizedString("READING_SESSIONS"))
                         toggle(key: AppSettings.backups.autoBackups.vocabulary.key, title: NSLocalizedString("VOCABULARY"))
-                        toggle(key: AppSettings.backups.autoBackups.updates.key, title: NSLocalizedString("MANGA_UPDATES"))
                     }
                     Section(NSLocalizedString("SETTINGS")) {
                         toggle(key: AppSettings.backups.autoBackups.settings.key, title: NSLocalizedString("SETTINGS"))
                         toggle(key: AppSettings.backups.autoBackups.sourceLists.key, title: NSLocalizedString("SOURCE_LISTS"))
+                        toggle(key: AppSettings.backups.autoBackups.sourcePackages.key, title: "已安装的漫画源包")
                         toggle(key: AppSettings.backups.autoBackups.sensitiveSettings.key, title: NSLocalizedString("SENSITIVE_SETTINGS"))
                     }
                 }
