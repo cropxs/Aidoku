@@ -202,6 +202,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         ReaderTemporaryPageStore.removeAllSessions()
 
         Task {
+            await LibraryIndexStore.shared.ensureLoaded()
+            await MainActor.run {
+                GitHubSyncManager.shared.syncOnAppOpen()
+            }
             await SourceManager.shared.start()
             await BackupManager.shared.scheduleAutoBackup()
             if #available(iOS 18.0, *) {

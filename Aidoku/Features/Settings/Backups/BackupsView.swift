@@ -8,6 +8,8 @@
 import SwiftUI
 
 struct BackupsView: View {
+    @ObservedObject private var sync = GitHubSyncManager.shared
+
     @State private var backupUrls: [URL] = []
     @State private var backups: [URL: BackupInfo] = [:]
     @State private var invalidBackups: Set<URL> = []
@@ -19,6 +21,12 @@ struct BackupsView: View {
     @State private var showImportSheet = false
     @State private var showAutoBackupsSheet = false
     @State private var showImportFailAlert = false
+    @State private var showTokenSheet = false
+    @State private var showIndexSheet = false
+    @State private var showRestoreSnapshotAlert = false
+    @State private var syncToastMessage: String?
+
+    @State private var indexStats: (mangaCount: Int, duplicateGroupCount: Int, withHistoryCount: Int) = (0, 0, 0)
 
     @EnvironmentObject private var path: NavigationCoordinator
 
@@ -28,12 +36,36 @@ struct BackupsView: View {
         case autoBackup
     }
 
+    private static let syncTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
     init() {
         self._backupUrls = State(initialValue: BackupManager.backupUrls)
     }
 
+    private var syncStatusSubtitle: String {
+        if let err = sync.lastError {
+            return "同步异常：\(err)"
+        }
+        if sync.isSyncing {
+            return "正在检查云端版本并合并…"
+        }
+        if let at = sync.lastSyncAt {
+            let head = "上次同步 \(Self.syncTimeFormatter.string(from: at))"
+            return sync.lastSummary.isEmpty ? head : "\(head) · \(sync.lastSummary)"
+        }
+        return sync.hasToken
+            ? "打开 App 与书架/进度/设置变动时自动同步"
+            : "请先绑定 GitHub Personal Token（仅需 gist 权限）"
+    }
+
     var body: some View {
         let list = List {
+            githubSyncSection
+            libraryIndexSection
             Section {
                 ForEach(backupUrls, id: \.self) { url in
                     let backup = backups[url]
@@ -48,10 +80,10 @@ struct BackupsView: View {
                     }
                 }
                 .onDelete(perform: onDelete)
+            } header: {
+                Text("本地轻量备份")
             } footer: {
-                if !backupUrls.isEmpty {
-                    Text(NSLocalizedString("BACKUP_INFO"))
-                }
+                Text("仅备份书架索引、阅读进度、设置与漫画源（绝不备份封面、图片缓存或下载章节）。")
             }
         }
         .animation(.default, value: backupUrls)
@@ -59,6 +91,12 @@ struct BackupsView: View {
         .navigationTitle(NSLocalizedString("BACKUPS"))
         .sheet(isPresented: $showCreateSheet) {
             BackupCreateView()
+        }
+        .sheet(isPresented: $showTokenSheet) {
+            GitHubSyncTokenSheet()
+        }
+        .sheet(isPresented: $showIndexSheet) {
+            LibraryIndexDetailView()
         }
         .sheet(isPresented: $showImportSheet) {
             DocumentPickerView(
@@ -92,7 +130,30 @@ struct BackupsView: View {
         } message: {
             Text(NSLocalizedString("BACKUP_IMPORT_FAIL_TEXT"))
         }
+        .alert("恢复同步前本地快照？", isPresented: $showRestoreSnapshotAlert) {
+            Button(NSLocalizedString("CANCEL"), role: .cancel) {}
+            Button("立即恢复", role: .destructive) {
+                Task {
+                    if await sync.restorePreSyncSnapshot() {
+                        syncToastMessage = "已恢复同步前本地快照"
+                        await reloadIndexStats()
+                    }
+                }
+            }
+        } message: {
+            Text("将本机书架、阅读进度与设置回滚到上次云端合并前的状态。")
+        }
+        .alert("同步状态", isPresented: Binding(
+            get: { syncToastMessage != nil },
+            set: { if !$0 { syncToastMessage = nil } }
+        )) {
+            Button(NSLocalizedString("OK"), role: .cancel) {}
+        } message: {
+            Text(syncToastMessage ?? "")
+        }
         .onAppear {
+            sync.syncOnBackupsEnter()
+            Task { await reloadIndexStats() }
             guard !loadedInitialBackupInfo else { return }
             loadedInitialBackupInfo = true
             loadBackupInfo()
@@ -100,6 +161,9 @@ struct BackupsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .updateBackupList)) { _ in
             backupUrls = BackupManager.backupUrls
             loadBackupInfo()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .updateLibrary)) { _ in
+            Task { await reloadIndexStats() }
         }
 
         if #available(iOS 26.0, *) {
@@ -115,6 +179,140 @@ struct BackupsView: View {
                         createBackupButton
                     }
                 }
+        }
+    }
+
+    private var githubSyncSection: some View {
+        Section {
+            Toggle(isOn: $sync.enabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("开启 GitHub 云同步")
+                    Text("自动双向合并书架、进度、漫画源与设置（不含封面/缓存）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                showTokenSheet = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("GitHub Token")
+                        Text(sync.hasToken ? "已绑定 @\(sync.username)，经 zlib 压缩与 SHA-256 校验后存入私有 Gist" : "未绑定，点击设置 Personal Access Token")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(sync.hasToken ? "@\(sync.username)" : "未绑定")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+            }
+            .foregroundStyle(.primary)
+
+            if sync.hasToken {
+                Button {
+                    Task {
+                        if !sync.enabled { sync.enabled = true }
+                        await sync.syncNow()
+                        await reloadIndexStats()
+                        if let err = sync.lastError {
+                            syncToastMessage = err
+                        } else if !sync.lastSummary.isEmpty {
+                            syncToastMessage = sync.lastSummary
+                        }
+                    }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sync.isSyncing ? "正在同步…" : "立即同步")
+                            Text(syncStatusSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(sync.lastError == nil ? Color.secondary : Color.red)
+                        }
+                        Spacer()
+                        if sync.isSyncing {
+                            ProgressView()
+                        } else if sync.lastSyncBytes > 0 {
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(sync.lastSyncBytes), countStyle: .file))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+                .disabled(sync.isSyncing)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("云端已缓存漫画源包")
+                        Text("GitHub 已存在相同备份时自动跳过，避免重复上传耗时")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(sync.backedUpSourcesCount) 个")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Toggle(isOn: $sync.includeSensitiveSettings) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("同步敏感设置")
+                        Text("包含图源登录状态、Cookie 与追踪器 Token（仅存于私有 Gist）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if sync.hasPreSyncSnapshot {
+                Button {
+                    showRestoreSnapshotAlert = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("恢复同步前本地快照")
+                        Text("将本机书架与进度回滚到上次云端合并前")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("GitHub 云同步")
+        }
+    }
+
+    private var libraryIndexSection: some View {
+        Section {
+            Button {
+                showIndexSheet = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("书架索引与查重记录")
+                        Text("已索引 \(indexStats.mangaCount) 部漫画 · 含阅读记录 \(indexStats.withHistoryCount) 部")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if indexStats.duplicateGroupCount > 0 {
+                        Text("同名 \(indexStats.duplicateGroupCount) 组")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+            }
+            .foregroundStyle(.primary)
+        } header: {
+            Text("书架索引")
         }
     }
 
@@ -309,6 +507,10 @@ extension BackupsView {
                 )
             }
         }
+    }
+
+    func reloadIndexStats() async {
+        indexStats = await LibraryIndexStore.shared.stats()
     }
 
     func export(url: URL, sourceRect: CGRect) {

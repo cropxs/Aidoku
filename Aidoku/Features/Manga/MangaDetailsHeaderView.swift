@@ -448,6 +448,7 @@ struct MangaDetailsHeaderView: View {
             await MangaManager.shared.removeFromLibrary(mangaId: mangaId)
             bookmarked = false
         } else {
+            guard await MangaManager.confirmAddToLibraryIfNeeded(manga: manga) else { return }
             if await MangaManager.shouldAskForCategories() { // open category select view
                 let viewController = UINavigationController(rootViewController: CategorySelectViewController(manga: manga))
                 path.present(viewController)

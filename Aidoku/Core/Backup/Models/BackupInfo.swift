@@ -36,15 +36,47 @@ struct BackupInfo: Hashable, Identifiable, Sendable {
     /// The size of the backup file on disk, in bytes.
     var size: Int64?
     var counts: Counts
+    var isLightweightV2 = false
+    var embeddedSourcePackageCount = 0
 
     static func load(from url: URL) -> BackupInfo? {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        if let rawData = try? Data(contentsOf: url),
+           let v2 = AidokuSyncCodec.decodeLocalBackup(rawData) {
+            return BackupInfo(url: url, size: size, v2: v2)
+        }
         if let info = loadFromBinaryPlist(url: url, size: size) {
             return info
         }
         // xml/ json don't have any way to get counts like plist, so resort to full decode
         guard let backup = Backup.load(from: url) else { return nil }
         return BackupInfo(url: url, size: size, backup: backup)
+    }
+
+    init(url: URL, size: Int64?, v2: AidokuLocalBackupEnvelope) {
+        self.url = url
+        self.name = v2.name
+        self.date = v2.date
+        self.automatic = v2.automatic
+        self.version = v2.version
+        self.size = size
+        self.isLightweightV2 = true
+        self.embeddedSourcePackageCount = v2.sourcePackages?.count ?? 0
+        let payload = v2.payload
+        self.counts = Counts(
+            library: payload.library.count,
+            history: payload.history.count,
+            manga: payload.library.count,
+            chapters: payload.history.count,
+            trackItems: payload.trackItems.count,
+            readingSessions: payload.readingSessions.count,
+            vocabulary: payload.vocabulary.count,
+            updates: 0,
+            categories: payload.categories.count,
+            sources: payload.customSources.count + payload.installedSources.count,
+            sourceLists: payload.sourceLists.count,
+            settings: payload.prefs.count
+        )
     }
 
     init(url: URL, size: Int64?, backup: Backup) {

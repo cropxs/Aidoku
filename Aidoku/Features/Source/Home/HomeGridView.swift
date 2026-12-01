@@ -137,6 +137,7 @@ struct HomeGridView: View {
             } else {
                 Button {
                     Task {
+                        guard await MangaManager.confirmAddToLibraryIfNeeded(manga: entry) else { return }
                         if await MangaManager.shouldAskForCategories() {
                             // open category select view
                             let viewController = UINavigationController(rootViewController: CategorySelectViewController(manga: entry))

@@ -15,6 +15,7 @@ struct BackupContentView: View {
     @State private var showRestoreAlert = false
     @State private var showRestoreErrorAlert = false
     @State private var showMissingSourcesAlert = false
+    @State private var mergeRestoreMode = true
 
     @Environment(\.dismiss) private var dismiss
 
@@ -27,6 +28,9 @@ struct BackupContentView: View {
                         title: NSLocalizedString("DATE"),
                         value: backup.date.formatted(date: .numeric, time: .shortened)
                     )
+                    if backup.isLightweightV2 {
+                        infoCell(title: "格式", value: "轻量索引备份 v2")
+                    }
                 }
                 Section {
                     infoCell(
@@ -38,9 +42,15 @@ struct BackupContentView: View {
                         value: String(backup.counts.history)
                     )
                     infoCell(
-                        title: NSLocalizedString("CHAPTERS"),
-                        value: String(backup.counts.chapters)
+                        title: NSLocalizedString("SOURCES"),
+                        value: String(backup.counts.sources)
                     )
+                    if backup.embeddedSourcePackageCount > 0 {
+                        infoCell(
+                            title: "内嵌漫画源包",
+                            value: String(backup.embeddedSourcePackageCount)
+                        )
+                    }
                     infoCell(
                         title: NSLocalizedString("TRACKING"),
                         value: String(backup.counts.trackItems)
@@ -59,13 +69,40 @@ struct BackupContentView: View {
                     )
                 }
 
-                Section {
-                    LargeButton {
-                        showRestoreAlert = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "gearshape.arrow.trianglehead.2.clockwise.rotate.90")
-                            Text(NSLocalizedString("RESTORE"))
+                if backup.isLightweightV2 {
+                    Section {
+                        LargeButton {
+                            mergeRestoreMode = true
+                            showRestoreAlert = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "arrow.triangle.merge")
+                                Text("智能合并恢复（推荐）")
+                            }
+                        }
+
+                        LargeButton {
+                            mergeRestoreMode = false
+                            showRestoreAlert = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "gearshape.arrow.trianglehead.2.clockwise.rotate.90")
+                                Text("覆盖恢复")
+                            }
+                        }
+                    } footer: {
+                        Text("智能合并会保留现有书架与进度并与备份双向合并；覆盖恢复会用备份替换当前记录。恢复前均会自动生成回滚快照。")
+                    }
+                } else {
+                    Section {
+                        LargeButton {
+                            mergeRestoreMode = false
+                            showRestoreAlert = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "gearshape.arrow.trianglehead.2.clockwise.rotate.90")
+                                Text(NSLocalizedString("RESTORE"))
+                            }
                         }
                     }
                 }
@@ -81,11 +118,14 @@ struct BackupContentView: View {
             }
             .alert(NSLocalizedString("RESTORE_BACKUP"), isPresented: $showRestoreAlert) {
                 Button(NSLocalizedString("CANCEL"), role: .cancel) {}
-                Button(NSLocalizedString("RESTORE"), role: .destructive) {
-                    restore()
+                Button(NSLocalizedString("RESTORE"), role: mergeRestoreMode ? .none : .destructive) {
+                    restore(mergeExisting: mergeRestoreMode)
                 }
             } message: {
-                Text(NSLocalizedString("RESTORE_BACKUP_TEXT"))
+                Text(mergeRestoreMode
+                    ? "将与本机现有书架、阅读进度及漫画源合并，并自动保存恢复前快照。"
+                    : NSLocalizedString("RESTORE_BACKUP_TEXT")
+                )
             }
             .alert(NSLocalizedString("BACKUP_ERROR"), isPresented: $showRestoreErrorAlert) {
                 Button(NSLocalizedString("OK"), role: .cancel) {}
@@ -111,13 +151,15 @@ struct BackupContentView: View {
         }
     }
 
-    func restore() {
+    func restore(mergeExisting: Bool = true) {
         Task {
             // the backup contents are only decoded here, when they're actually needed
-            let loaded = await BackupManager.shared.restore(from: backup.url)
+            let loaded = await BackupManager.shared.restore(from: backup.url, mergeExisting: mergeExisting)
             if !loaded {
                 restoreError = NSLocalizedString("CORRUPTED_BACKUP")
                 showRestoreErrorAlert = true
+            } else {
+                dismiss()
             }
         }
     }

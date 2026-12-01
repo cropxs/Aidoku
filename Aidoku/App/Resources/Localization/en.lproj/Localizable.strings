@@ -878,3 +878,6 @@
 "TOGGLE_BARS" = "Toggle bar visibility";
 "CLOSE_READER" = "Close reader";
 "TOGGLE_PAGE_OFFSET" = "Toggle page offset";
+"DUPLICATE_MANGA_ALERT_TITLE" = "Duplicate Title";
+"DUPLICATE_MANGA_ALERT_MESSAGE" = "该漫画已加入过书架，再次添加可导致重复，是否确定继续添加？";
+"CONTINUE_ADDING" = "Continue Adding";

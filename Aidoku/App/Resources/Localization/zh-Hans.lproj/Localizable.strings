@@ -832,3 +832,6 @@
 "MIGRATE_WITH_HISTORY" = "迁移并保留历史";
 "AUTO_SCROLL" = "自动滚动";
 "AUTO_SCROLL_SPEED" = "自动滚动速度";
+"DUPLICATE_MANGA_ALERT_TITLE" = "发现同名漫画";
+"DUPLICATE_MANGA_ALERT_MESSAGE" = "该漫画已加入过书架，再次添加可导致重复，是否确定继续添加？";
+"CONTINUE_ADDING" = "继续添加";

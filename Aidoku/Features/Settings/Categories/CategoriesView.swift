@@ -175,14 +175,16 @@ extension CategoriesView {
                         LogManager.logger.error("Failed to save data when adding category: \(error)")
                     }
                 }
+                await SyncTombstoneStore.shared.clearCategoryRemoved(title)
                 categories.append(title)
                 NotificationCenter.default.post(name: .updateCategories, object: nil)
+                GitHubSyncManager.shared.scheduleSync()
             }
         }
     }
 
     func removeCategory(title: String) async -> Bool {
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let removed = await CoreDataManager.shared.container.performBackgroundTask { context in
             CoreDataManager.shared.removeCategory(title: title, context: context)
             do {
                 try context.save()
@@ -197,6 +199,12 @@ extension CategoriesView {
                 return false
             }
         }
+        if removed {
+            await SyncTombstoneStore.shared.recordCategoryRemoved(title)
+            _ = await LibraryIndexStore.shared.rebuildFromCoreData()
+            GitHubSyncManager.shared.scheduleSync()
+        }
+        return removed
     }
 
     func renameCategory(title: String, newTitle: String) {
@@ -221,8 +229,12 @@ extension CategoriesView {
                     }
                 }
                 if let newCategories {
+                    await SyncTombstoneStore.shared.recordCategoryRemoved(title)
+                    await SyncTombstoneStore.shared.clearCategoryRemoved(newTitle)
+                    _ = await LibraryIndexStore.shared.rebuildFromCoreData()
                     categories = newCategories
                     NotificationCenter.default.post(name: .updateCategories, object: nil)
+                    GitHubSyncManager.shared.scheduleSync()
                 } else {
                     showRenameFailedAlert = true
                 }

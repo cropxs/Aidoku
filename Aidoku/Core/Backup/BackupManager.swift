@@ -64,8 +64,23 @@ actor BackupManager {
         }
     }
 
+    func saveLightweightBackup(_ envelope: AidokuLocalBackupEnvelope, url: URL? = nil) {
+        Self.directory.createDirectory()
+        guard let data = try? AidokuSyncCodec.encodeLocalBackup(envelope) else { return }
+        if let url {
+            try? data.write(to: url, options: .atomic)
+        } else {
+            let dateFormatter = DateFormatter()
+            dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+            let path = Self.directory.appendingPathComponent("aidoku_\(dateFormatter.string(from: envelope.date)).aib")
+            try? data.write(to: path, options: .atomic)
+        }
+        NotificationCenter.default.post(name: .updateBackupList, object: nil)
+    }
+
     func saveNewBackup(name: String = "", options: BackupOptions) async {
-        save(backup: await createBackup(name: name, options: options))
+        let envelope = await createLightweightBackup(name: name, options: options)
+        saveLightweightBackup(envelope)
     }
 
     func importBackup(from url: URL) -> Bool {
@@ -104,6 +119,72 @@ actor BackupManager {
         let settings: Bool
         let sourceLists: Bool
         let sensitiveSettings: Bool
+        var sourcePackages: Bool = true
+    }
+
+    func createLightweightBackup(name: String = "", options: BackupOptions) async -> AidokuLocalBackupEnvelope {
+        let nowMs = SyncTombstoneStore.nowMs()
+        var payload = await AidokuSyncDataBridge.exportPayload(
+            nowMs: nowMs,
+            includeSensitiveSettings: options.sensitiveSettings
+        )
+
+        if !options.libraryEntries {
+            payload.library = [:]
+            payload.libraryTombstones = [:]
+        } else if !options.categories {
+            for key in payload.library.keys {
+                payload.library[key]?.categories = []
+            }
+        }
+        if !options.history {
+            payload.history = [:]
+            payload.historyTombstones = [:]
+        }
+        if !options.tracking {
+            payload.trackItems = [:]
+            payload.trackTombstones = [:]
+        }
+        if !options.readingSessions {
+            payload.readingSessions = [:]
+        }
+        if !options.vocabulary {
+            payload.vocabulary = [:]
+        }
+        if !options.categories {
+            payload.categories = [:]
+            payload.categoryTombstones = [:]
+        }
+        if !options.settings {
+            payload.prefs = [:]
+        }
+        if !options.sourceLists {
+            payload.sourceLists = [:]
+            payload.sourceListTombstones = [:]
+        }
+
+        var embeddedPackages: [String: Data]?
+        if options.sourcePackages {
+            let packaged = await SourcePackageArchiver.installedPackagedSources()
+            var map: [String: Data] = [:]
+            for pkg in packaged {
+                if let zipData = SourcePackageArchiver.archiveSourcePackage(at: pkg.directoryURL) {
+                    map[pkg.sourceKey] = zipData
+                }
+            }
+            if !map.isEmpty {
+                embeddedPackages = map
+            }
+        }
+
+        return AidokuLocalBackupEnvelope(
+            name: name.isEmpty ? nil : name,
+            date: Date.now,
+            automatic: options.automatic,
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown",
+            payload: payload,
+            sourcePackages: embeddedPackages
+        )
     }
 
     func createBackup(name: String = "", options: BackupOptions) async -> Backup {
@@ -242,6 +323,12 @@ actor BackupManager {
     }
 
     func renameBackup(url: URL, name: String?) -> Bool {
+        if let rawData = try? Data(contentsOf: url),
+           var v2 = AidokuSyncCodec.decodeLocalBackup(rawData) {
+            v2.name = name?.isEmpty ?? true ? nil : name
+            saveLightweightBackup(v2, url: url)
+            return true
+        }
         guard var backup = Backup.load(from: url) else { return false }
         backup.name = name?.isEmpty ?? true ? nil : name
         save(backup: backup, url: url)
@@ -283,9 +370,29 @@ extension BackupManager {
         }
     }
 
-    func restore(from url: URL) async -> Bool {
+    func restore(from url: URL, mergeExisting: Bool = true) async -> Bool {
+        if let rawData = try? Data(contentsOf: url),
+           let v2 = AidokuSyncCodec.decodeLocalBackup(rawData) {
+            await AidokuSyncDataBridge.savePreSyncSnapshot(includeSensitiveSettings: true)
+            await MainActor.run {
+                UIApplication.shared.appDelegate?.showLoadingIndicator()
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
+            await AidokuSyncDataBridge.applyPayload(
+                v2.payload,
+                overwriteExisting: !mergeExisting,
+                includeSensitiveSettings: true,
+                sourcePackages: v2.sourcePackages
+            )
+            await Task { @MainActor in
+                await UIApplication.shared.appDelegate?.hideLoadingIndicator()
+                UIApplication.shared.isIdleTimerDisabled = false
+            }.value
+            return true
+        }
         guard let backup = Backup.load(from: url) else { return false }
         await doRestore(from: backup)
+        _ = await LibraryIndexStore.shared.rebuildFromCoreData()
         return true
     }
 

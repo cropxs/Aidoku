@@ -573,8 +573,12 @@ extension SourceManager {
         sourcesByKey[result.key] = result
         sourceLanguageCodes.formUnion(result.languages)
 
+        await SyncTombstoneStore.shared.clearSourceRemoved(result.key)
         await publishSourceState()
         notifySourcesLoaded(keys: [result.key])
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
 
         return result
     }
@@ -659,8 +663,12 @@ extension SourceManager {
 
         sourcesByKey[source.key] = source
 
+        await SyncTombstoneStore.shared.clearSourceRemoved(source.key)
         await publishSourceState()
         notifySourcesLoaded(keys: [source.key])
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
 
         return source.key
     }
@@ -737,9 +745,14 @@ extension SourceManager {
         await enable(sourceKey: sourceKey, skipUpdateNotification: true)
         await removeEnhancedTrackerItems(for: sourceKey)
 
+        await SyncTombstoneStore.shared.recordSourceRemoved(sourceKey, isCustom: data.customSource != nil)
+
         if !skipUpdateNotification {
             await publishSourceState()
             notifySourcesUnloaded(keys: [sourceKey])
+        }
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
         }
     }
 
@@ -866,6 +879,7 @@ extension SourceManager {
 
         sourceListURLs.insert(url)
         AppSettings.browse.sourceLists.set(sourceListURLs)
+        await SyncTombstoneStore.shared.clearSourceListRemoved(url.absoluteString)
 
         if let result {
             sourceListStates[url] = .loaded(result)
@@ -881,6 +895,9 @@ extension SourceManager {
         }
 
         NotificationCenter.default.post(name: .updateSourceLists, object: nil)
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
 
         return true
     }
@@ -889,8 +906,12 @@ extension SourceManager {
         sourceListStates.removeValue(forKey: url)
         sourceListURLs.remove(url)
         AppSettings.browse.sourceLists.set(sourceListURLs)
+        await SyncTombstoneStore.shared.recordSourceListRemoved(url.absoluteString)
         await loadSourceListLanguages()
         NotificationCenter.default.post(name: .updateSourceLists, object: nil)
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
     }
 
     func clearSourceLists() async {

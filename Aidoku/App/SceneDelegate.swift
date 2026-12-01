@@ -67,6 +67,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         contentHideView.removeFromSuperview()
+        GitHubSyncManager.shared.syncOnAppOpen()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

@@ -328,6 +328,7 @@ extension MangaCollectionViewController {
                     image: UIImage(systemName: "plus.circle")
                 ) { _ in
                     Task {
+                        guard await MangaManager.confirmAddToLibraryIfNeeded(manga: entry) else { return }
                         if await MangaManager.shouldAskForCategories() {
                             // open category select view
                             let viewController = UINavigationController(rootViewController: CategorySelectViewController(manga: entry))

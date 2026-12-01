@@ -180,9 +180,16 @@ extension MangaManager {
         await TrackerManager.shared.bindEnhancedTrackers(manga: manga)
 
         let mangaId = manga.identifier
+        let categories = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getCategories(mangaId: mangaId, context: context).compactMap(\.title)
+        }
+        await SyncTombstoneStore.shared.clearLibraryRemoved(mangaId)
+        await LibraryIndexStore.shared.recordAdded(manga: manga, categories: categories)
+
         await MainActor.run {
             NotificationCenter.default.post(name: .addToLibrary, object: mangaId)
             NotificationCenter.default.post(name: .updateLibrary, object: nil)
+            GitHubSyncManager.shared.scheduleSync()
         }
     }
 
@@ -197,10 +204,13 @@ extension MangaManager {
                 LogManager.logger.error("Failed to remove manga: \(error)")
             }
         }
+        await SyncTombstoneStore.shared.recordLibraryRemoved([mangaId])
+        await LibraryIndexStore.shared.recordRemoved(mangaIds: [mangaId])
         await MainActor.run {
             NotificationCenter.default.post(name: .removeFromLibrary, object: mangaId)
             NotificationCenter.default.post(name: .updateLibrary, object: nil)
             NotificationCenter.default.post(name: .updateTrackers, object: nil)
+            GitHubSyncManager.shared.scheduleSync()
         }
     }
 
@@ -216,12 +226,15 @@ extension MangaManager {
                 LogManager.logger.error("Failed to remove multiple manga: \(error)")
             }
         }
+        await SyncTombstoneStore.shared.recordLibraryRemoved(mangaIds)
+        await LibraryIndexStore.shared.recordRemoved(mangaIds: mangaIds)
         await MainActor.run {
             for id in mangaIds {
                 NotificationCenter.default.post(name: .removeFromLibrary, object: id)
             }
             NotificationCenter.default.post(name: .updateLibrary, object: nil)
             NotificationCenter.default.post(name: .updateTrackers, object: nil)
+            GitHubSyncManager.shared.scheduleSync()
         }
         await UIApplication.shared.appDelegate?.hideLoadingIndicator()
     }
@@ -311,6 +324,34 @@ extension MangaManager {
         }
         return true
     }
+
+    /// Checks whether a manga with the same normalized title already exists in the library
+    /// and asks the user to confirm before adding a duplicate entry.
+    @MainActor
+    static func confirmAddToLibraryIfNeeded(manga: AidokuRunner.Manga) async -> Bool {
+        let duplicates = await LibraryIndexStore.shared.findDuplicates(
+            forTitle: manga.title,
+            excluding: manga.identifier
+        )
+        guard !duplicates.isEmpty else { return true }
+        guard let delegate = UIApplication.shared.appDelegate, delegate.topViewController != nil else {
+            return true
+        }
+        return await withCheckedContinuation { continuation in
+            delegate.presentAlert(
+                title: NSLocalizedString("DUPLICATE_MANGA_ALERT_TITLE"),
+                message: NSLocalizedString("DUPLICATE_MANGA_ALERT_MESSAGE"),
+                actions: [
+                    UIAlertAction(title: NSLocalizedString("CANCEL"), style: .cancel) { _ in
+                        continuation.resume(returning: false)
+                    },
+                    UIAlertAction(title: NSLocalizedString("CONTINUE_ADDING"), style: .default) { _ in
+                        continuation.resume(returning: true)
+                    }
+                ]
+            )
+        }
+    }
 }
 
 // MARK: - Category Managing
@@ -320,7 +361,11 @@ extension MangaManager {
             mangaId: mangaId,
             categories: categories
         )
+        await LibraryIndexStore.shared.recordCategories(mangaId: mangaId, categories: categories)
         NotificationCenter.default.post(name: .updateMangaCategories, object: MangaInfo(id: mangaId))
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
     }
 }
 

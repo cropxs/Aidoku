@@ -19,6 +19,7 @@ struct BackupCreateView: View {
     @State private var categories = true
     @State private var settings = true
     @State private var sourceLists = true
+    @State private var sourcePackages = true
     @State private var sensitiveSettings = false
 
     @Environment(\.dismiss) private var dismiss
@@ -35,22 +36,23 @@ struct BackupCreateView: View {
                 }
                 Section {
                     Toggle(NSLocalizedString("LIBRARY_ENTRIES"), isOn: $libraryEntries)
-                    Toggle(NSLocalizedString("CHAPTERS"), isOn: $chapters)
-                    Toggle(NSLocalizedString("TRACKING"), isOn: $tracking)
                     Toggle(NSLocalizedString("HISTORY"), isOn: $history)
                     Toggle(NSLocalizedString("CATEGORIES"), isOn: $categories)
+                    Toggle(NSLocalizedString("TRACKING"), isOn: $tracking)
                     Toggle(NSLocalizedString("READING_SESSIONS"), isOn: $readingSessions)
                     Toggle(NSLocalizedString("VOCABULARY"), isOn: $vocabulary)
-                    Toggle(NSLocalizedString("MANGA_UPDATES"), isOn: $updates)
                 } header: {
                     Text(NSLocalizedString("LIBRARY"))
                 }
                 Section {
                     Toggle(NSLocalizedString("SETTINGS"), isOn: $settings)
                     Toggle(NSLocalizedString("SOURCE_LISTS"), isOn: $sourceLists)
+                    Toggle("已安装的漫画源包", isOn: $sourcePackages)
                     Toggle(NSLocalizedString("SENSITIVE_SETTINGS"), isOn: $sensitiveSettings)
                 } header: {
                     Text(NSLocalizedString("SETTINGS"))
+                } footer: {
+                    Text("轻量备份仅包含书架索引、阅读进度、设置与漫画源，绝不备份封面、缓存或下载章节。")
                 }
             }
             .navigationTitle(NSLocalizedString("CREATE_BACKUP"))
@@ -77,7 +79,8 @@ struct BackupCreateView: View {
                                     categories: categories,
                                     settings: settings,
                                     sourceLists: sourceLists,
-                                    sensitiveSettings: sensitiveSettings
+                                    sensitiveSettings: sensitiveSettings,
+                                    sourcePackages: sourcePackages
                                 )
                             )
                         }

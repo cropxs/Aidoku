@@ -42,7 +42,7 @@ class ReaderViewController: BaseObservingViewController {
         }
     }
     private var forceStartPage: Int?
-    private var currentPage = 1
+    var currentPage = 1
     private var currentPosition: Double?
     private var sessionReadPages: Set<Int> = []
     private var sessionStartDate: Date?
@@ -69,7 +69,7 @@ class ReaderViewController: BaseObservingViewController {
     }
 
     private lazy var activityIndicator = UIActivityIndicatorView(style: .medium)
-    private lazy var toolbarView = ReaderToolbarView()
+    lazy var toolbarView = ReaderToolbarView()
     private var toolbarViewWidthConstraint: NSLayoutConstraint?
 
     /// Own bottom bar hosting the reader toolbar. The navigation
@@ -84,7 +84,7 @@ class ReaderViewController: BaseObservingViewController {
     /// text and icons stay fully opaque (fading the effect view
     /// itself would fade the toolbar too, since it lives inside the
     /// effect view's contentView).
-    private lazy var bottomBar: UIView = {
+    lazy var bottomBar: UIView = {
         let bar = UIView()
         bar.translatesAutoresizingMaskIntoConstraints = false
         return bar
@@ -106,7 +106,7 @@ class ReaderViewController: BaseObservingViewController {
     /// mis-taps). Hidden/shown together with bottomBar — see
     /// showBars/hideBars/viewDidAppear — so it never eats page taps
     /// while the bars are hidden.
-    private lazy var sliderExtensionView: ReaderSliderExtensionView = {
+    lazy var sliderExtensionView: ReaderSliderExtensionView = {
         let strip = ReaderSliderExtensionView()
         strip.slider = toolbarView.sliderView
         strip.translatesAutoresizingMaskIntoConstraints = false
@@ -116,7 +116,15 @@ class ReaderViewController: BaseObservingViewController {
     /// True while a chapter switch started from the bottom toolbar is
     /// still loading its page list. Cleared in setPages(_:) once the new
     /// chapter's pages arrive (or fail to).
-    private var isSwitchingChapter = false
+    var isSwitchingChapter = false
+
+    let scrubHudView: ReaderScrubHudView = {
+        let hud = ReaderScrubHudView()
+        hud.translatesAutoresizingMaskIntoConstraints = false
+        return hud
+    }()
+    var horizontalScrubPanGesture: UIPanGestureRecognizer?
+    var horizontalScrubState = HorizontalScrubState()
 
     private var squeezeTimer: Timer?
     private var longSqueezeTimer: Timer?
@@ -327,6 +335,7 @@ class ReaderViewController: BaseObservingViewController {
         bottomBar.addSubview(bottomBarSeparator)
         view.addSubview(bottomBar)
         view.addSubview(sliderExtensionView)
+        view.addSubview(scrubHudView)
         // The navigation controller's toolbar stays hidden: this
         // reader's bottom bar is bottomBar above.
         navigationController?.isToolbarHidden = true
@@ -352,6 +361,7 @@ class ReaderViewController: BaseObservingViewController {
 
         // bar toggle tap gesture
         configureBarToggleTapGestures()
+        configureHorizontalScrubGesture()
 
         // page offset tap gesture
         let pageOffsetGesture = UITapGestureRecognizer(target: self, action: #selector(toggleOffset))
@@ -397,6 +407,9 @@ class ReaderViewController: BaseObservingViewController {
             sliderExtensionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             sliderExtensionView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
             sliderExtensionView.heightAnchor.constraint(equalToConstant: 30),
+
+            scrubHudView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            scrubHudView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -24),
 
             bottomBarBlurView.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
             bottomBarBlurView.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
@@ -568,6 +581,7 @@ class ReaderViewController: BaseObservingViewController {
         // earlier subviews, so without this the bar would be covered.
         view.bringSubviewToFront(bottomBar)
         view.bringSubviewToFront(sliderExtensionView)
+        view.bringSubviewToFront(scrubHudView)
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -1760,6 +1774,7 @@ extension ReaderViewController {
 
     func showBars() {
         guard let navigationController else { return }
+        cancelHorizontalScrubAutoHide()
 
         if #available(iOS 27.0, *) {
             navigationController.navigationBar.isHidden = true
@@ -1802,6 +1817,7 @@ extension ReaderViewController {
 
     func hideBars() {
         guard let navigationController else { return }
+        cancelHorizontalScrubAutoHide()
 
         UIView.animate(withDuration: CATransaction.animationDuration()) {
             self.statusBarHidden = true
@@ -1840,9 +1856,19 @@ extension ReaderViewController {
 // MARK: - UIGestureRecognizerDelegate
 extension ReaderViewController: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === horizontalScrubPanGesture, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            return shouldBeginHorizontalScrub(pan)
+        }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
         let velocity = pan.velocity(in: pan.view)
         return velocity.y > velocity.x && (abs(velocity.x) < 40 || abs(velocity.y) > abs(velocity.x) * 3)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        shouldHorizontalScrubBeRequiredToFail(by: otherGestureRecognizer, gestureRecognizer: gestureRecognizer)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

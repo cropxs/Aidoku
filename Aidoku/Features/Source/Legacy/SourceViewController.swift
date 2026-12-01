@@ -350,6 +350,7 @@ extension SourceViewController {
                         ) { _ in
                             let entry = mangaInfo.toManga().toNew()
                             Task {
+                                guard await MangaManager.confirmAddToLibraryIfNeeded(manga: entry) else { return }
                                 if await MangaManager.shouldAskForCategories() { // open category select view
                                     let viewController = UINavigationController(rootViewController: CategorySelectViewController(manga: entry))
                                     self.present(viewController, animated: true)

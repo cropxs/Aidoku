@@ -30,6 +30,17 @@ class ReaderPagedViewController: BaseObservingViewController {
     var pageViewControllers: [ReaderPageViewController] = []
     var currentPage = 0
 
+    var isCurrentPageZoomed: Bool {
+        guard let currentVC = pageViewController.viewControllers?.first else { return false }
+        if let pageController = currentVC as? ReaderPageViewController {
+            return (pageController.zoomView?.zoomScale ?? 1) > 1.01
+        }
+        if let doublePageController = currentVC as? ReaderDoublePageViewController {
+            return doublePageController.zoomView.zoomScale > 1.01
+        }
+        return false
+    }
+
     private var usesDoublePages = false
     private var usesAutoPageLayout = false
     private var pageOffsetEnabled = false

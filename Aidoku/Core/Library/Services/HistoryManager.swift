@@ -38,6 +38,23 @@ extension HistoryManager {
             }
         }
         NotificationCenter.default.post(name: .historySet, object: (chapterId, progress))
+        Task {
+            await SyncTombstoneStore.shared.clearHistoryRemoved(chapterId)
+            await LibraryIndexStore.shared.recordReadingProgress(
+                mangaId: mangaId,
+                chapterId: chapter.key,
+                chapterTitle: chapter.title,
+                chapterNumber: chapter.chapterNumber,
+                volumeNumber: chapter.volumeNumber,
+                progress: progress,
+                total: totalPages,
+                completed: completed,
+                dateRead: Date()
+            )
+            await MainActor.run {
+                GitHubSyncManager.shared.scheduleSync()
+            }
+        }
         if !completed {
             Task {
                 // update page trackers with progress
@@ -108,6 +125,29 @@ extension HistoryManager {
                 ChapterIdentifier(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: $0.key)
             }
         )
+        if let maxChapter = chapters.max(by: { ($0.chapterNumber ?? 0) < ($1.chapterNumber ?? 0) }) ?? chapters.last {
+            Task {
+                for ch in chapters {
+                    await SyncTombstoneStore.shared.clearHistoryRemoved(
+                        ChapterIdentifier(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: ch.key)
+                    )
+                }
+                await LibraryIndexStore.shared.recordReadingProgress(
+                    mangaId: mangaId,
+                    chapterId: maxChapter.key,
+                    chapterTitle: maxChapter.title,
+                    chapterNumber: maxChapter.chapterNumber,
+                    volumeNumber: maxChapter.volumeNumber,
+                    progress: -1,
+                    total: nil,
+                    completed: true,
+                    dateRead: date
+                )
+                await MainActor.run {
+                    GitHubSyncManager.shared.scheduleSync()
+                }
+            }
+        }
         Task {
             if AppSettings.tracking.updateAfterReading.get() {
                 // update tracker with chapter with largest number
@@ -131,7 +171,12 @@ extension HistoryManager {
     func removeHistory(chapterIds: [ChapterIdentifier]) async {
         guard !chapterIds.isEmpty else { return }
         await CoreDataManager.shared.removeHistory(chapterIds: chapterIds)
+        await SyncTombstoneStore.shared.recordHistoryRemoved(chapterIds)
+        await LibraryIndexStore.shared.rebuildFromCoreData()
         NotificationCenter.default.post(name: .historyRemoved, object: chapterIds)
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
         Task {
             await TrackerManager.shared.setProgress(
                 mangaId: chapterIds[0].mangaIdentifier,
@@ -142,11 +187,18 @@ extension HistoryManager {
     }
 
     func removeHistory(mangaId: MangaIdentifier) async {
-        await CoreDataManager.shared.container.performBackgroundTask { context in
+        let removedIds: [ChapterIdentifier] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            let ids = CoreDataManager.shared.getHistoryForManga(mangaId: mangaId, context: context).map(\.identifier)
             CoreDataManager.shared.removeHistory(mangaId: mangaId, context: context)
             try? context.save()
+            return ids
         }
+        await SyncTombstoneStore.shared.recordHistoryRemoved(removedIds)
+        await LibraryIndexStore.shared.rebuildFromCoreData()
         NotificationCenter.default.post(name: .historyRemoved, object: mangaId)
+        await MainActor.run {
+            GitHubSyncManager.shared.scheduleSync()
+        }
         Task {
             let chapters = await CoreDataManager.shared.getChapters(mangaId: mangaId)
             await TrackerManager.shared.setProgress(
