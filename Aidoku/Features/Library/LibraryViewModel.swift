@@ -667,7 +667,8 @@ extension LibraryViewModel {
     func search(query: String) async {
         searchQuery = query
 
-        guard !query.isEmpty else {
+        let normalizedQuery = Self.normalizeSearchText(query)
+        guard !normalizedQuery.isEmpty else {
             var shouldResort = false
             if let storedManga {
                 manga = storedManga
@@ -692,9 +693,48 @@ extension LibraryViewModel {
             return
         }
 
-        let query = query.lowercased()
-        pinnedManga = storedPinnedManga.filter { $0.title?.lowercased().contains(query) ?? false }
-        manga = storedManga.filter { $0.title?.lowercased().fuzzyMatch(query) ?? false || $0.author?.lowercased().fuzzyMatch(query) ?? false }
+        let compactQuery = Self.compactSearchText(normalizedQuery)
+        pinnedManga = storedPinnedManga.filter {
+            Self.matchesSearch($0, normalizedQuery: normalizedQuery, compactQuery: compactQuery)
+        }
+        manga = storedManga.filter {
+            Self.matchesSearch($0, normalizedQuery: normalizedQuery, compactQuery: compactQuery)
+        }
+    }
+
+    private static func normalizeSearchText(_ text: String) -> String {
+        let simplified = text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text
+        return simplified
+            .precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func compactSearchText(_ normalizedText: String) -> String {
+        normalizedText
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+    }
+
+    private static func matchesSearch(
+        _ mangaItem: MangaInfo,
+        normalizedQuery: String,
+        compactQuery: String
+    ) -> Bool {
+        let candidates = [mangaItem.title, mangaItem.author].compactMap { $0 }
+        for candidate in candidates {
+            let normalized = normalizeSearchText(candidate)
+            if !normalized.isEmpty && (normalized.contains(normalizedQuery) || (normalized.fuzzyMatch(normalizedQuery) ?? false)) {
+                return true
+            }
+            if !compactQuery.isEmpty {
+                let compact = compactSearchText(normalized)
+                if !compact.isEmpty && (compact.contains(compactQuery) || (compact.fuzzyMatch(compactQuery) ?? false)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // returns true if library was reloaded

@@ -602,6 +602,35 @@ extension MangaView.ViewModel {
                 needsChapters: true
             )
 
+            // Retry 3 times when cover is missing and source returned empty/nil cover
+            let missingOldCover = oldManga.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+            if missingOldCover && (newManga.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                for _ in 0..<3 {
+                    guard !Task.isCancelled else { break }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled else { break }
+                    if let retryManga = try? await source.getMangaUpdate(
+                        manga: oldManga,
+                        needsDetails: true,
+                        needsChapters: true
+                    ) {
+                        if let cover = retryManga.cover, !cover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if retryManga.chapters?.isEmpty ?? true, let oldChapters = newManga.chapters, !oldChapters.isEmpty {
+                                newManga = retryManga
+                                newManga.chapters = oldChapters
+                            } else {
+                                newManga = retryManga
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+
+            if let existingCover = oldManga.cover, !existingCover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                newManga.cover = existingCover
+            }
+
             // update manga in db
             if inLibrary {
                 let resultManga: AidokuRunner.Manga? =
@@ -620,10 +649,10 @@ extension MangaView.ViewModel {
                             return nil
                         }
 
-                        // update details
-                        mangaObject.load(from: newManga)
+                        // Safely update details while preserving existing cover and non-empty fields
+                        MangaManager.loadSafelyUpdatingMetadata(mangaObject: mangaObject, from: newManga)
 
-                        if let chapters = newManga.chapters {
+                        if let chapters = newManga.chapters, !chapters.isEmpty {
                             let newChapters = CoreDataManager.shared.setChapters(
                                 chapters,
                                 mangaId: mangaId,
@@ -656,19 +685,29 @@ extension MangaView.ViewModel {
 
                         try? context.save()
 
-                        return mangaObject.toNewManga()
+                        var result = mangaObject.toNewManga()
+                        if newManga.chapters?.isEmpty ?? true {
+                            result.chapters = CoreDataManager.shared.getChapters(
+                                mangaId: mangaId,
+                                context: context
+                            ).map { $0.toNewChapter() }
+                        } else {
+                            result.chapters = newManga.chapters
+                        }
+                        return result
                     }
 
-                if newManga.chapters != nil {
+                if let fetchedChapters = newManga.chapters, !fetchedChapters.isEmpty {
                     await markUpdatesViewed()
                 }
 
-                if var resultManga {
-                    resultManga.chapters = newManga.chapters
+                if let resultManga {
                     newManga = resultManga
                 }
 
                 NotificationCenter.default.post(name: .updateManga, object: newManga.identifier)
+            } else if newManga.chapters?.isEmpty ?? true, let oldChapters = oldManga.chapters, !oldChapters.isEmpty {
+                newManga.chapters = oldChapters
             }
 
             await loadHistory()
@@ -684,10 +723,30 @@ extension MangaView.ViewModel {
             // sync history with tracker
             await syncTrackerProgress()
         } catch {
-            withAnimation {
-                self.manga.chapters = []
-                self.chapters = []
-                self.error = error
+            if inLibrary {
+                let savedChapters = await CoreDataManager.shared.container.performBackgroundTask { @Sendable context in
+                    CoreDataManager.shared.getChapters(
+                        mangaId: mangaId,
+                        context: context
+                    ).map { $0.toNewChapter() }
+                }
+                withAnimation {
+                    if !savedChapters.isEmpty {
+                        var updated = self.manga
+                        updated.chapters = savedChapters
+                        self.manga = updated
+                        self.chapters = filteredChapters()
+                    }
+                    self.error = error
+                }
+            } else {
+                withAnimation {
+                    if self.chapters.isEmpty {
+                        self.manga.chapters = []
+                        self.chapters = []
+                    }
+                    self.error = error
+                }
             }
         }
 

@@ -66,6 +66,7 @@ class LibraryViewController: OldMangaCollectionViewController {
     private lazy var locked = viewModel.isCategoryLocked()
     private var ignoreOptionChange = false
     private var lastSearch: String?
+    private var searchTask: Task<Void, Never>?
 
     private let libraryUndoManager = UndoManager()
     override var undoManager: UndoManager { libraryUndoManager }
@@ -771,6 +772,11 @@ extension LibraryViewController {
         }
     }
 
+    private func openDuplicateMangaCleanup() {
+        let controller = UIHostingController(rootView: DuplicateMangaCleanupView())
+        present(UINavigationController(rootViewController: controller), animated: true)
+    }
+
     @objc func removeSelectedFromLibrary() {
         let inCategory = viewModel.isInRealCategory
         let selectedItems = collectionView.indexPathsForSelectedItems ?? []
@@ -1166,6 +1172,13 @@ extension LibraryViewController {
             self.setEditing(true, animated: true)
         }
 
+        let deduplicateAction = UIAction(
+            title: NSLocalizedString("DEDUPLICATE_LIBRARY"),
+            image: UIImage(systemName: "doc.on.doc")
+        ) { [weak self] _ in
+            self?.openDuplicateMangaCleanup()
+        }
+
         let layoutActions = [
             UIAction(
                 title: NSLocalizedString("LAYOUT_GRID"),
@@ -1291,7 +1304,7 @@ extension LibraryViewController {
 
         moreBarButton.menu = UIMenu(
             children: [
-                UIMenu(options: .displayInline, children: [selectAction]),
+                UIMenu(options: .displayInline, children: [selectAction, deduplicateAction]),
                 UIMenu(options: .displayInline, children: layoutActions),
                 UIMenu(options: .displayInline, children: [sortMenu, filterMenu])
             ]
@@ -1679,11 +1692,19 @@ extension LibraryViewController {
 // MARK: - Search Results
 extension LibraryViewController: UISearchResultsUpdating {
     func updateSearchResults(for searchController: UISearchController) {
-        guard searchController.searchBar.text != lastSearch else { return }
-        lastSearch = searchController.searchBar.text
-        Task {
-            await viewModel.search(query: searchController.searchBar.text ?? "")
-            updateDataSource()
+        // Ignore intermediate Pinyin/IME composition until the text is committed
+        if searchController.searchBar.searchTextField.markedTextRange != nil {
+            return
+        }
+        let currentText = searchController.searchBar.text ?? ""
+        guard currentText != lastSearch else { return }
+        lastSearch = currentText
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            guard let self else { return }
+            await self.viewModel.search(query: currentText)
+            guard !Task.isCancelled else { return }
+            self.updateDataSource()
         }
     }
 }

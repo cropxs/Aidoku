@@ -882,3 +882,12 @@
 "DUPLICATE_MANGA_ALERT_MESSAGE" = "该漫画已加入过书架，再次添加可导致重复，是否确定继续添加？";
 "CONTINUE_ADDING" = "Continue Adding";
 "GITHUB_SYNC" = "GitHub Sync";
+"DEDUPLICATE_LIBRARY" = "Remove Duplicates";
+"DEDUPLICATE_SCANNING" = "Scanning for duplicate manga...";
+"DEDUPLICATE_NO_ITEMS_TITLE" = "No Duplicate Manga";
+"DEDUPLICATE_NO_ITEMS_SUBTITLE" = "No manga with duplicate titles found in your library.";
+"DEDUPLICATE_SOURCE_FORMAT" = "Source: %@";
+"DEDUPLICATE_CHAPTER_COUNT_FORMAT" = "%d chapters";
+"DEDUPLICATE_LAST_READ_FORMAT" = "Read ch. %@";
+"DEDUPLICATE_DELETE_CONFIRM_TITLE" = "Remove from Library";
+"DEDUPLICATE_DELETE_CONFIRM_MESSAGE" = "Remove \"%2$@\" from \"%1$@\"?";

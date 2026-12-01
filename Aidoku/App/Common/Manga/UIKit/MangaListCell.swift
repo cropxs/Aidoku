@@ -14,6 +14,7 @@ class MangaListCell: UICollectionViewCell {
     private var identifier: MangaIdentifier?
     private var url: String?
     private var imageTask: ImageTask?
+    private var retryTask: Task<Void, Never>?
 
     private var isEditing = false
 
@@ -162,6 +163,8 @@ class MangaListCell: UICollectionViewCell {
         coverImageView.image = UIImage(named: "MangaPlaceholder")
         imageTask?.cancel()
         imageTask = nil
+        retryTask?.cancel()
+        retryTask = nil
         setBadgeVisible(false)
         alpha = 1
     }
@@ -266,13 +269,18 @@ extension MangaListCell {
 }
 
 extension MangaListCell {
-    private func loadImage(url: URL?) async {
+    private func loadImage(url: URL?, retryCount: Int = 0) async {
         guard let url else { return }
 
-        if let imageTask, imageTask.state == .running {
-            return
+        if retryCount == 0 {
+            retryTask?.cancel()
+            retryTask = nil
+            if let imageTask, imageTask.state == .running {
+                return
+            }
         }
 
+        let currentIdentifier = identifier
         self.coverImageView.stopAnimatingGIF()
 
         let source: AidokuRunner.Source? = if let sourceKey = identifier?.sourceKey {
@@ -332,13 +340,21 @@ extension MangaListCell {
                     }
                 case .failure(let error):
                     imageTask = nil
-                    guard let identifier else { return }
-                    Task { @MainActor [weak self] in
+                    guard let currentIdentifier else { return }
+                    self.retryTask?.cancel()
+                    self.retryTask = Task { @MainActor [weak self] in
+                        if let newUrl = await CoverRecovery.recover(from: error, identifier: currentIdentifier),
+                           self?.identifier == currentIdentifier {
+                            await self?.loadImage(url: newUrl, retryCount: retryCount)
+                            return
+                        }
                         guard
-                            let newUrl = await CoverRecovery.recover(from: error, identifier: identifier),
-                            self?.identifier == identifier
+                            retryCount < 3,
+                            url.scheme?.hasPrefix("http") == true
                         else { return }
-                        await self?.loadImage(url: newUrl)
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        guard !Task.isCancelled, self?.identifier == currentIdentifier else { return }
+                        await self?.loadImage(url: url, retryCount: retryCount + 1)
                     }
             }
         }

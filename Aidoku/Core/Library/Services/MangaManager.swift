@@ -682,9 +682,14 @@ extension MangaManager {
             for manga in filteredManga {
                 guard !Task.isCancelled else { return results }
 
+                let hasExistingCover = !(manga.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let needsCoverDetails = updateMetadata || !hasExistingCover
                 guard
-                    let newManga = try? await SourceManager.shared.source(for: manga.sourceId)?
-                        .getMangaUpdate(manga: manga.toNew(), needsDetails: updateMetadata, needsChapters: true)
+                    let newManga = await self.fetchMangaUpdateForLibraryRefresh(
+                        manga: manga,
+                        needsDetails: needsCoverDetails,
+                        retryMissingCover: !hasExistingCover
+                    )
                 else {
                     completed += 1
                     progress.completedUnitCount = Int64(completed)
@@ -692,82 +697,20 @@ extension MangaManager {
                     continue
                 }
 
-                if updateMetadata {
+                let fetchedHasCover = !(newManga.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if updateMetadata || (!hasExistingCover && fetchedHasCover) {
                     results[manga.hashValue] = newManga
                 }
 
                 let mangaId = manga.identifier
                 let mangaTitle = manga.title
 
-                let summary = await CoreDataManager.shared.container.performBackgroundTask { context -> NotificationManager.NewChaptersSummary? in
-                    guard
-                        let libraryObject = CoreDataManager.shared.getLibraryManga(
-                            mangaId: mangaId,
-                            context: context
-                        ),
-                        let mangaObject = libraryObject.manga
-                    else {
-                        return nil
-                    }
-
-                    // update details
-                    if updateMetadata {
-                        // Keep the existing cover: if this manga already
-                        // has a cover, reuse it instead of letting the
-                        // source's cover (or lack of one) replace it.
-                        // Only manga without a cover pick up the
-                        // refreshed cover from the source.
-                        let existingCover = mangaObject.cover
-                        mangaObject.load(from: newManga)
-                        if let existingCover, !existingCover.isEmpty {
-                            mangaObject.cover = existingCover
-                        }
-                    }
-
-                    // update chapters
-                    guard let chapters = newManga.chapters, !chapters.isEmpty else { return nil }
-
-                    let newChapters = CoreDataManager.shared.setChapters(
-                        chapters,
-                        mangaId: mangaId,
-                        context: context
-                    )
-                    var notifiableCount = 0
-                    if !newChapters.isEmpty {
-                        // add manga updates
-                        let scanlatorFilter = mangaObject.scanlatorFilter ?? []
-                        for chapter in newChapters
-                        where
-                            mangaObject.langFilter != nil ? chapter.lang == mangaObject.langFilter : true
-                            && !scanlatorFilter.isEmpty ? scanlatorFilter.contains(chapter.scanlator ?? "") : true
-                        {
-                            CoreDataManager.shared.createMangaUpdate(
-                                mangaId: mangaId,
-                                chapterObject: chapter,
-                                context: context
-                            )
-                            notifiableCount += 1
-                        }
-                        libraryObject.lastChapter = chapters.compactMap { $0.dateUploaded }.max()
-                        libraryObject.lastUpdatedChapters = Date.now
-                    }
-
-                    if updateMetadata || !newChapters.isEmpty {
-                        libraryObject.lastUpdated = Date.now
-                    }
-
-                    if context.hasChanges {
-                        try? context.save()
-                    }
-
-                    guard notifiableCount > 0 else { return nil }
-                    let title = mangaObject.title.isEmpty ? (mangaTitle ?? "") : mangaObject.title
-                    return NotificationManager.NewChaptersSummary(
-                        mangaIdentifier: mangaId,
-                        mangaTitle: title,
-                        chapterCount: notifiableCount
-                    )
-                }
+                let summary = await self.persistRefreshedLibraryManga(
+                    mangaId: mangaId,
+                    mangaTitle: mangaTitle,
+                    newManga: newManga,
+                    updateMetadata: updateMetadata
+                )
 
                 if notificationsEnabled, let summary {
                     pendingNotifications.append(summary)
@@ -785,20 +728,199 @@ extension MangaManager {
             await NotificationManager.shared.notifyNewChapters(pendingNotifications)
         }
 
-        if updateMetadata {
-            for mangaItem in filteredManga {
-                guard let newInfo = newDetails[mangaItem.hashValue] else { continue }
-                // Same cover rule as the database update above: keep the
-                // existing cover, only coverless manga take the new one.
-                let existingCover = mangaItem.coverUrl
+        for mangaItem in filteredManga {
+            guard let newInfo = newDetails[mangaItem.hashValue] else { continue }
+            let existingCover = mangaItem.coverUrl
+            if updateMetadata {
+                let existingTitle = mangaItem.title
                 mangaItem.load(from: newInfo.toOld())
-                if let existingCover {
-                    mangaItem.coverUrl = existingCover
+                if (mangaItem.title ?? "").isEmpty, let existingTitle, !existingTitle.isEmpty {
+                    mangaItem.title = existingTitle
                 }
+            }
+            if let existingCover, !existingCover.isEmpty {
+                mangaItem.coverUrl = existingCover
+            } else if let fetchedCover = newInfo.cover, !fetchedCover.isEmpty {
+                mangaItem.coverUrl = fetchedCover
             }
         }
 
         AppSettings.library.lastUpdated.set(Date.now)
+    }
+
+    private func fetchMangaUpdateForLibraryRefresh(
+        manga: Manga,
+        needsDetails: Bool,
+        retryMissingCover: Bool
+    ) async -> AidokuRunner.Manga? {
+        guard let source = await SourceManager.shared.source(for: manga.sourceId) else {
+            return nil
+        }
+
+        var bestResult = try? await source.getMangaUpdate(
+            manga: manga.toNew(),
+            needsDetails: needsDetails,
+            needsChapters: true
+        )
+
+        guard retryMissingCover else {
+            return bestResult
+        }
+
+        func hasCover(_ value: AidokuRunner.Manga?) -> Bool {
+            !(value?.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+
+        if hasCover(bestResult) {
+            return bestResult
+        }
+
+        // Automatically retry 3 times for manga missing a cover when cover fetch fails or returns empty
+        for _ in 0..<3 {
+            guard !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { break }
+
+            guard let retryResult = try? await source.getMangaUpdate(
+                manga: manga.toNew(),
+                needsDetails: true,
+                needsChapters: true
+            ) else {
+                continue
+            }
+
+            if bestResult == nil {
+                bestResult = retryResult
+            } else if hasCover(retryResult) {
+                var merged = retryResult
+                if merged.chapters?.isEmpty ?? true, let existingChapters = bestResult?.chapters, !existingChapters.isEmpty {
+                    merged.chapters = existingChapters
+                }
+                bestResult = merged
+            } else if (bestResult?.chapters?.isEmpty ?? true), let retryChapters = retryResult.chapters, !retryChapters.isEmpty {
+                bestResult?.chapters = retryChapters
+            }
+
+            if hasCover(bestResult) {
+                break
+            }
+        }
+
+        return bestResult
+    }
+
+    private func persistRefreshedLibraryManga(
+        mangaId: MangaIdentifier,
+        mangaTitle: String?,
+        newManga: AidokuRunner.Manga,
+        updateMetadata: Bool
+    ) async -> NotificationManager.NewChaptersSummary? {
+        await CoreDataManager.shared.container.performBackgroundTask { context -> NotificationManager.NewChaptersSummary? in
+            guard
+                let libraryObject = CoreDataManager.shared.getLibraryManga(
+                    mangaId: mangaId,
+                    context: context
+                ),
+                let mangaObject = libraryObject.manga
+            else {
+                return nil
+            }
+
+            let existingCover = mangaObject.cover
+            let hasExistingCover = !(existingCover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let editedKeys = EditedKeys(rawValue: mangaObject.editedKeys)
+            let shouldFillMissingCover = !hasExistingCover
+                && !editedKeys.contains(.cover)
+                && !(newManga.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+
+            if updateMetadata {
+                Self.loadSafelyUpdatingMetadata(mangaObject: mangaObject, from: newManga)
+            } else if shouldFillMissingCover {
+                mangaObject.cover = newManga.cover
+            }
+
+            var notifiableCount = 0
+            var chaptersUpdated = false
+            if let chapters = newManga.chapters, !chapters.isEmpty {
+                let newChapters = CoreDataManager.shared.setChapters(
+                    chapters,
+                    mangaId: mangaId,
+                    context: context
+                )
+                chaptersUpdated = true
+                if !newChapters.isEmpty {
+                    let scanlatorFilter = mangaObject.scanlatorFilter ?? []
+                    for chapter in newChapters
+                    where
+                        mangaObject.langFilter != nil ? chapter.lang == mangaObject.langFilter : true
+                        && !scanlatorFilter.isEmpty ? scanlatorFilter.contains(chapter.scanlator ?? "") : true
+                    {
+                        CoreDataManager.shared.createMangaUpdate(
+                            mangaId: mangaId,
+                            chapterObject: chapter,
+                            context: context
+                        )
+                        notifiableCount += 1
+                    }
+                    libraryObject.lastChapter = chapters.compactMap { $0.dateUploaded }.max()
+                    libraryObject.lastUpdatedChapters = Date.now
+                }
+            }
+
+            if updateMetadata || shouldFillMissingCover || chaptersUpdated {
+                libraryObject.lastUpdated = Date.now
+            }
+
+            if context.hasChanges {
+                try? context.save()
+            }
+
+            guard notifiableCount > 0 else { return nil }
+            let title = mangaObject.title.isEmpty ? (mangaTitle ?? "") : mangaObject.title
+            return NotificationManager.NewChaptersSummary(
+                mangaIdentifier: mangaId,
+                mangaTitle: title,
+                chapterCount: notifiableCount
+            )
+        }
+    }
+
+    nonisolated static func loadSafelyUpdatingMetadata(
+        mangaObject: MangaObject,
+        from newManga: AidokuRunner.Manga
+    ) {
+        let existingTitle = mangaObject.title
+        let existingAuthor = mangaObject.author
+        let existingArtist = mangaObject.artist
+        let existingDesc = mangaObject.desc
+        let existingTags = mangaObject.tags
+        let existingCover = mangaObject.cover
+        let existingUrl = mangaObject.url
+
+        mangaObject.load(from: newManga)
+
+        // Never replace an existing cover during refresh
+        if let existingCover, !existingCover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            mangaObject.cover = existingCover
+        }
+        if mangaObject.title.isEmpty, !existingTitle.isEmpty {
+            mangaObject.title = existingTitle
+        }
+        if mangaObject.author?.isEmpty ?? true, let existingAuthor, !existingAuthor.isEmpty {
+            mangaObject.author = existingAuthor
+        }
+        if mangaObject.artist?.isEmpty ?? true, let existingArtist, !existingArtist.isEmpty {
+            mangaObject.artist = existingArtist
+        }
+        if mangaObject.desc?.isEmpty ?? true, let existingDesc, !existingDesc.isEmpty {
+            mangaObject.desc = existingDesc
+        }
+        if mangaObject.tags?.isEmpty ?? true, let existingTags, !existingTags.isEmpty {
+            mangaObject.tags = existingTags
+        }
+        if mangaObject.url?.isEmpty ?? true, let existingUrl, !existingUrl.isEmpty {
+            mangaObject.url = existingUrl
+        }
     }
 
     private func updateLibraryRefreshProgress(_ progress: Progress) {
