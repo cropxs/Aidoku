@@ -170,7 +170,7 @@ class LibraryViewModel {
 }
 
 extension LibraryViewModel {
-    static let manualPinnedKeysDefaultsKey = "Library.manualPinnedMangaKeys"
+    nonisolated static let manualPinnedKeysDefaultsKey = "Library.manualPinnedMangaKeys"
 
     nonisolated static func manualPinKey(for mangaId: MangaIdentifier) -> String {
         "\(mangaId.sourceKey)::\(mangaId.mangaKey)"

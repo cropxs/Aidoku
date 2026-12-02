@@ -626,15 +626,8 @@ extension MangaView.ViewModel {
                 needsChapters: true
             )
 
-            func trimmedNonEmpty(_ value: String?) -> String? {
-                guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-                    return nil
-                }
-                return trimmed
-            }
-
             // When cover is unlocked and response omitted cover, retry and fall back to title search
-            if !coverLocked, trimmedNonEmpty(newManga.cover) == nil {
+            if !coverLocked, Self.trimmedNonEmpty(newManga.cover) == nil {
                 for _ in 0..<3 {
                     guard !Task.isCancelled else { break }
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -644,7 +637,7 @@ extension MangaView.ViewModel {
                         needsDetails: true,
                         needsChapters: true
                     ) {
-                        if trimmedNonEmpty(retryManga.cover) != nil {
+                        if Self.trimmedNonEmpty(retryManga.cover) != nil {
                             let existingChapters = newManga.chapters
                             newManga = retryManga
                             if newManga.chapters?.isEmpty ?? true, let existingChapters, !existingChapters.isEmpty {
@@ -657,22 +650,22 @@ extension MangaView.ViewModel {
                     }
                 }
 
-                if trimmedNonEmpty(newManga.cover) == nil {
+                if Self.trimmedNonEmpty(newManga.cover) == nil {
                     let query = oldManga.title.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !query.isEmpty,
                        let searchPage = try? await source.getSearchMangaList(query: query, page: 1, filters: []) {
                         let targetNorm = LibraryIndexStore.normalizeTitle(oldManga.title)
                         if let matched = searchPage.entries.first(where: {
                             ($0.key == oldManga.key || LibraryIndexStore.normalizeTitle($0.title) == targetNorm)
-                                && trimmedNonEmpty($0.cover) != nil
+                                && Self.trimmedNonEmpty($0.cover) != nil
                         }) {
-                            newManga.cover = trimmedNonEmpty(matched.cover)
+                            newManga.cover = Self.trimmedNonEmpty(matched.cover)
                         }
                     }
                 }
             }
 
-            if coverLocked || trimmedNonEmpty(newManga.cover) == nil {
+            if coverLocked || Self.trimmedNonEmpty(newManga.cover) == nil {
                 newManga.cover = oldManga.cover
             }
 
@@ -697,12 +690,14 @@ extension MangaView.ViewModel {
             }
 
             var coverChanged = false
+            let refreshedCover = Self.trimmedNonEmpty(newManga.cover)
 
             // update manga in db
             if inLibrary {
                 let (resultManga, didChangeCover): (AidokuRunner.Manga?, Bool) =
                     await CoreDataManager.shared.container.performBackgroundTask { [
                         newManga,
+                        refreshedCover,
                         chapterLangFilter,
                         chapterScanlatorFilter
                     ] context in
@@ -722,7 +717,7 @@ extension MangaView.ViewModel {
                         MangaManager.loadSafelyUpdatingMetadata(mangaObject: mangaObject, from: newManga)
 
                         let editedKeys = EditedKeys(rawValue: mangaObject.editedKeys)
-                        if !editedKeys.contains(.cover), let refreshedCover = trimmedNonEmpty(newManga.cover) {
+                        if !editedKeys.contains(.cover), let refreshedCover {
                             mangaObject.cover = refreshedCover
                         }
                         let coverDidChange = mangaObject.cover != previousCover
@@ -871,6 +866,13 @@ extension MangaView.ViewModel {
         isCoverLocked = nextLocked
         NotificationCenter.default.post(name: .updateManga, object: manga.identifier)
         GitHubSyncManager.shared.scheduleSync()
+    }
+
+    private nonisolated static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private func loadHistory() async {

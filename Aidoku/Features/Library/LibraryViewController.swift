@@ -343,7 +343,7 @@ class LibraryViewController: OldMangaCollectionViewController {
                 }
                 if !visibleItems.isEmpty {
                     snapshot.reconfigureItems(visibleItems)
-                    self.dataSource.apply(snapshot, animatingDifferences: false)
+                    await self.dataSource.apply(snapshot, animatingDifferences: false)
                 }
                 self.updateMoreMenu()
                 if #available(iOS 26.0, *) {

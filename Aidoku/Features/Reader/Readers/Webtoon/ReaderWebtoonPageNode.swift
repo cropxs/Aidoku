@@ -388,13 +388,15 @@ extension ReaderWebtoonPageNode {
         } else if let text = page.text {
             loadText(text)
         } else {
-            await showLoadFailure()
+            await MainActor.run {
+                showLoadFailure()
+            }
         }
     }
 
     @MainActor
-    private func showLoadFailure() async {
-        await progressView.setProgress(value: 0, withAnimation: true)
+    private func showLoadFailure() {
+        progressView.setProgress(value: 0, withAnimation: true)
         guard image == nil, text == nil else { return }
         progressNode.isHidden = true
         retryButtonNode.isHidden = false
