@@ -324,12 +324,9 @@ class ReaderViewController: BaseObservingViewController {
         view.addSubview(bottomBar)
         view.addSubview(sliderExtensionView)
         view.addSubview(scrubHudView)
-        configureScreenshotCaptureBar()
-        view.addSubview(screenshotCaptureBar)
         // The navigation controller's toolbar stays hidden: this
         // reader's bottom bar is bottomBar above.
         navigationController?.isToolbarHidden = true
-
         add(child: descriptionButtonController)
         view.addSubview(autoScrollButton)
 
@@ -338,6 +335,8 @@ class ReaderViewController: BaseObservingViewController {
         activityIndicator.hidesWhenStopped = true
         activityIndicator.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(activityIndicator)
+        configureScreenshotCaptureBar()
+        view.addSubview(screenshotCaptureBar)
 
         // initialize dictionary engine
         if
@@ -582,6 +581,7 @@ class ReaderViewController: BaseObservingViewController {
         view.bringSubviewToFront(bottomBar)
         view.bringSubviewToFront(sliderExtensionView)
         view.bringSubviewToFront(scrubHudView)
+        view.bringSubviewToFront(screenshotCaptureBar)
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -940,6 +940,7 @@ extension ReaderViewController {
             pageController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             add(child: pageController, below: descriptionButtonController.view)
         }
+        view.bringSubviewToFront(screenshotCaptureBar)
         reader?.readingMode = readingMode
         configureDictionaryOverlayInteractionMode()
         configureDictionaryOverlayTapHandler()
@@ -1884,7 +1885,7 @@ extension ReaderViewController: UIGestureRecognizerDelegate {
 
         var view: UIView? = touch.view
         while let currentView = view {
-            if currentView is UIControl {
+            if currentView is UIControl || currentView is ReaderLongScreenshotCaptureBar {
                 return false
             }
             view = currentView.superview

@@ -14,7 +14,7 @@ final class ReaderLongScreenshotCaptureBar: UIView {
     var onFinish: (() -> Void)?
 
     private let blurView: UIVisualEffectView = {
-        let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
@@ -111,6 +111,11 @@ final class ReaderLongScreenshotCaptureBar: UIView {
         addSubview(resetButton)
         addSubview(cancelButton)
         addSubview(finishButton)
+
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        resetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        finishButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 48),

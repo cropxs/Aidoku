@@ -49,6 +49,10 @@ extension ReaderWebtoonViewController {
     }
 
     func updateLongScreenshotCaptureOnScroll() {
+        if screenshotCaptureSession == nil {
+            startLongScreenshotCapture()
+            return
+        }
         guard var session = screenshotCaptureSession else { return }
         let topY = max(0, scrollView.contentOffset.y)
         let bottomY = max(topY + 1, scrollView.contentOffset.y + scrollView.bounds.height)

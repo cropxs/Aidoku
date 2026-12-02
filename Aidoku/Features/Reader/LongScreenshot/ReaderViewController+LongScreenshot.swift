@@ -166,8 +166,10 @@ extension ReaderViewController {
 
     private func setScreenshotCaptureBarVisible(_ visible: Bool) {
         if visible {
+            view.bringSubviewToFront(screenshotCaptureBar)
             screenshotCaptureBar.alpha = 0
             screenshotCaptureBar.isHidden = false
+            view.layoutIfNeeded()
             UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) {
                 self.screenshotCaptureBar.alpha = 1
             }
