@@ -537,6 +537,10 @@ extension ReaderWebtoonViewController {
             previousPage = page
             delegate?.setCurrentPage(page, position: nil)
         }
+
+        if infinite {
+            checkNextChapterPreloadIfNeeded()
+        }
     }
 
     // disable slider movement while zooming
@@ -814,20 +818,36 @@ extension ReaderWebtoonViewController {
             delegate?.setCompleted()
         }
 
-        if !loadingNext {
-            let lastSection = pages.count - 1
-            let lastItem = (pages.last?.count ?? 0) - 1
-            let atEnd = bottomPath == nil || (bottomPath?.section == lastSection && bottomPath?.item == lastItem)
-            // append the next chapter before reaching the end, so its pages have time to load
-            let withinPreloadRange = bottomPath?.section == lastSection
-                && lastItem - (bottomPath?.item ?? lastItem) <= pagesToPreload
+        checkNextChapterPreloadIfNeeded()
+    }
 
-            if atEnd || withinPreloadRange {
-                loadingNext = true
-                Task {
-                    await appendNextChapter()
-                    loadingNext = false
-                }
+    private func checkNextChapterPreloadIfNeeded() {
+        guard
+            infinite,
+            !loadingNext,
+            !isSliding,
+            !isZooming,
+            !pages.isEmpty
+        else { return }
+
+        let lastSection = pages.count - 1
+        guard let lastSectionPages = pages[safe: lastSection], !lastSectionPages.isEmpty else { return }
+        let lastItem = lastSectionPages.count - 1
+        let bottomPath = getCurrentPagePath(pos: .bottom)
+
+        let atEnd = bottomPath == nil || (bottomPath?.section == lastSection && bottomPath?.item == lastItem)
+        let preloadPageWindow = max(pagesToPreload + 4, 6)
+        let nearLastPages = bottomPath?.section == lastSection
+            && (lastItem - (bottomPath?.item ?? lastItem) <= preloadPageWindow
+                || (lastItem > 0 && Double(bottomPath?.item ?? 0) / Double(lastItem) >= 0.65))
+        let remainingDistance = scrollView.contentSize.height - (scrollView.contentOffset.y + scrollView.bounds.height)
+        let nearBottomByOffset = scrollView.bounds.height > 0 && remainingDistance < scrollView.bounds.height * 3.5
+
+        if atEnd || nearLastPages || nearBottomByOffset {
+            loadingNext = true
+            Task {
+                await appendNextChapter()
+                loadingNext = false
             }
         }
     }
@@ -923,10 +943,13 @@ extension ReaderWebtoonViewController {
               delegate?.getNextChapter() == nextChapter || chapter == nextChapter
         else { return }
 
-        // wait until zooming and scrolling stops
-        while isZooming || isScrolling {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        // Only wait for active zooming; inserting at the bottom while scrolling does not shift
+        // visible pages above and avoids forcing the user to stop at the chapter boundary.
+        while isZooming {
+            try? await Task.sleep(nanoseconds: 250_000_000)
         }
+
+        warmUpLeadingPages(Array(preloadedPages.prefix(3)))
 
         var chapterPages = preloadedPages + [Page(
             type: .nextInfoPage,
@@ -956,7 +979,8 @@ extension ReaderWebtoonViewController {
 
         collectionNode.view.layoutIfNeeded()
 
-        if !loadingPrevious, canTrimSection(at: 0) {
+        var didTrimTopSection = false
+        if !loadingPrevious, !isScrolling, !isZooming, canTrimSection(at: 0) {
             // preserve the visible cell as its section index changes
             let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout
             layout?.preserveOffsetAcrossChangeAbove()
@@ -965,11 +989,34 @@ extension ReaderWebtoonViewController {
             await collectionNode.performBatch(animated: false) {
                 collectionNode.deleteSections(IndexSet(integer: 0))
             }
+            didTrimTopSection = true
         }
 
-        scrollView.contentOffset = self.collectionNode.contentOffset
+        if didTrimTopSection {
+            scrollView.contentOffset = self.collectionNode.contentOffset
+        } else {
+            self.collectionNode.contentOffset = self.scrollView.contentOffset
+        }
         zoomView.adjustContentSize()
         CATransaction.commit()
+    }
+
+    private func warmUpLeadingPages(_ leadingPages: [Page]) {
+        guard !leadingPages.isEmpty else { return }
+        let source = viewModel.source
+        Task {
+            for page in leadingPages where page.type == .imagePage {
+                guard let urlString = page.imageURL, let url = URL(string: urlString), !url.isFileURL else {
+                    continue
+                }
+                let urlRequest = if let source {
+                    await source.getModifiedImageRequest(url: url, context: page.context)
+                } else {
+                    URLRequest(url: url)
+                }
+                _ = try? await ImagePipeline.shared.image(for: ImageRequest(urlRequest: urlRequest))
+            }
+        }
     }
 
     /// Switch current chapter to previous
@@ -1169,6 +1216,9 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                 animated: false
             )
             scrollView.contentOffset = collectionNode.contentOffset
+            if infinite {
+                checkNextChapterPreloadIfNeeded()
+            }
         }
     }
 }

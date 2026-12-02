@@ -892,10 +892,10 @@
 "DEDUPLICATE_DELETE_CONFIRM_TITLE" = "Remove from Library";
 "DEDUPLICATE_DELETE_CONFIRM_MESSAGE" = "Remove \"%2$@\" from \"%1$@\"?";
 "HORIZONTAL_SCRUB_MODE" = "Horizontal Scrub Gesture";
-"HORIZONTAL_SCRUB_MODE_STRICT" = "Strict Single-Finger (1A)";
-"HORIZONTAL_SCRUB_MODE_SCROLL_LOCKED" = "Strict + Scroll Lock (1A+1B)";
-"HORIZONTAL_SCRUB_MODE_LOWER_HALF" = "Lower Half Single-Finger (1A+1B+1C)";
-"HORIZONTAL_SCRUB_MODE_TWO_FINGER" = "Two-Finger Swipe (1C)";
+"HORIZONTAL_SCRUB_MODE_STRICT" = "Strict Single-Finger";
+"HORIZONTAL_SCRUB_MODE_SCROLL_LOCKED" = "Strict + Scroll Lock";
+"HORIZONTAL_SCRUB_MODE_LOWER_HALF" = "Lower Half Single-Finger";
+"HORIZONTAL_SCRUB_MODE_TWO_FINGER" = "Two-Finger Swipe";
 "VERTICAL_SCROLL_MODE" = "Vertical Scroll Feel";
 "VERTICAL_SCROLL_STANDARD" = "Original Scrolling";
 "VERTICAL_SCROLL_SMOOTH" = "Smooth Coasting";

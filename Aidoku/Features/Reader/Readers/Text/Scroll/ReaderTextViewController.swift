@@ -883,6 +883,8 @@ extension ReaderTextViewController: UIScrollViewDelegate {
         } else {
             delegate?.setCurrentPage(currentPage, position: Double(progress))
         }
+
+        checkNextChapterPreloadIfNeeded()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -934,12 +936,16 @@ extension ReaderTextViewController: UIScrollViewDelegate {
         }
 
         // Near the bottom boundary → append next chapter
-        if !loadingNext && nextChapter != nil {
-            let nextHeight = showsNextTransition ? transitionPageHeight : 0
-            let maxOffset = scrollView.contentSize.height - scrollView.frame.size.height
-            if nextHeight > 0 && offset > maxOffset - nextHeight / 2 {
-                appendNextChapter()
-            }
+        checkNextChapterPreloadIfNeeded()
+    }
+
+    private func checkNextChapterPreloadIfNeeded() {
+        guard !loadingNext, nextChapter != nil else { return }
+        let nextHeight = showsNextTransition ? transitionPageHeight : 0
+        let maxOffset = scrollView.contentSize.height - scrollView.frame.size.height
+        let preloadThreshold = max(nextHeight / 2, scrollView.frame.size.height * 2)
+        if nextHeight > 0 && scrollView.contentOffset.y > maxOffset - preloadThreshold {
+            appendNextChapter()
         }
     }
 }
