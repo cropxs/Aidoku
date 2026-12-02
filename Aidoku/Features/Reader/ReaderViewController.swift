@@ -6,7 +6,6 @@
 //
 
 import AidokuRunner
-import SafariServices
 import SwiftUI
 import UIKit
 
@@ -24,7 +23,7 @@ class ReaderViewController: BaseObservingViewController {
     var readingMode: ReadingMode = .rtl
     var defaultReadingMode: ReadingMode?
     private var tapZone: TapZone?
-    private let temporaryPageStore = ReaderTemporaryPageStore()
+    let temporaryPageStore = ReaderTemporaryPageStore()
 
     private var chapterList: [AidokuRunner.Chapter]
     private var chaptersToMark: [AidokuRunner.Chapter] = []
@@ -243,7 +242,7 @@ class ReaderViewController: BaseObservingViewController {
     /// itself has no background. The container has an explicit frame
     /// because bar button custom views are sized from their frame.
     private func makeTopBarPillButton(_ button: UIButton, width: CGFloat) -> UIView {
-        let height: CGFloat = 36
+        let height: CGFloat = 34
         let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height))
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
         blur.alpha = 0.8
@@ -254,6 +253,8 @@ class ReaderViewController: BaseObservingViewController {
         button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.addSubview(button)
         container.layer.cornerRadius = height / 2
+        container.layer.borderWidth = 0.5
+        container.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
         container.clipsToBounds = true
         return container
     }
@@ -262,36 +263,39 @@ class ReaderViewController: BaseObservingViewController {
         node.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = false
 
-        // navbar buttons: only close stays at the top left. The chapter
-        // list button moved to the bottom toolbar (see ReaderToolbarView),
-        // so it is reachable with the thumb while reading. The bar
-        // itself has no background (see below), so each button carries
-        // its own pill background at the same 80% opacity as the
-        // bottom bar; the title keeps its original style.
         let closeButton = UIButton(type: .system)
         closeButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)),
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
             for: .normal
         )
         closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
         navigationItem.leftBarButtonItems = [
-            UIBarButtonItem(customView: makeTopBarPillButton(closeButton, width: 36))
+            UIBarButtonItem(customView: makeTopBarPillButton(closeButton, width: 34))
         ]
-        let moreButton = UIButton(type: .system)
-        moreButton.setImage(UIImage(systemName: "safari"), for: .normal)
-        moreButton.addTarget(self, action: #selector(openWebView), for: .touchUpInside)
-        moreButton.isEnabled = chapter.url != nil
-        let textSizeButton = UIButton(type: .system)
-        textSizeButton.setTitle(NSLocalizedString("SIZE"), for: .normal)
-        textSizeButton.titleLabel?.font = .systemFont(ofSize: 17)
-        textSizeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
-        textSizeButton.sizeToFit()
-        textSizeButton.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
+
+        let screenshotButton = UIButton(type: .system)
+        screenshotButton.setImage(
+            UIImage(systemName: "camera.viewfinder", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)),
+            for: .normal
+        )
+        screenshotButton.accessibilityLabel = NSLocalizedString("LONG_SCREENSHOT")
+        screenshotButton.addTarget(self, action: #selector(openLongScreenshot), for: .touchUpInside)
+
+        let settingsButton = UIButton(type: .system)
+        settingsButton.setTitle(NSLocalizedString("READER_SETTINGS_SHORT"), for: .normal)
+        settingsButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        settingsButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        settingsButton.sizeToFit()
+        settingsButton.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
+
         configureReaderQuickModeMenu()
+        let rightCapsule = makeTopBarUnifiedRightPill(
+            screenshotButton: screenshotButton,
+            settingsButton: settingsButton,
+            quickModeButton: readerQuickModeButton
+        )
         navigationItem.rightBarButtonItems = [
-            UIBarButtonItem(customView: makeTopBarPillButton(readerQuickModeButton, width: 36)),
-            UIBarButtonItem(customView: makeTopBarPillButton(moreButton, width: 36)),
-            UIBarButtonItem(customView: makeTopBarPillButton(textSizeButton, width: textSizeButton.bounds.width))
+            UIBarButtonItem(customView: rightCapsule)
         ]
 
         // Top bar has no background: the manga art shows through to
@@ -793,12 +797,6 @@ extension ReaderViewController {
         present(vc, animated: true)
     }
 
-    @objc func openWebView() {
-        guard let url = chapter.url, url.scheme == "http" || url.scheme == "https" else { return }
-        (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
-        present(SFSafariViewController(url: url), animated: true)
-    }
-
     @objc func openChapterList() {
         (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
 
@@ -1014,12 +1012,14 @@ extension ReaderViewController {
                 navigationBar.scrollEdgeAppearance = scrollEdge
             }
         }
-        // the two-line title view (volume + chapter) uses plain labels instead
+        // the title view uses custom labels (either chapter alone, or volume + chapter)
         if let stackView = navigationItem.titleView as? UIStackView {
             let labels = stackView.arrangedSubviews.compactMap { $0 as? UILabel }
             if labels.count == 2 {
                 labels[0].textColor = titleColor?.withAlphaComponent(0.6) ?? .secondaryLabel
                 labels[1].textColor = titleColor ?? .label
+            } else if labels.count == 1 {
+                labels[0].textColor = titleColor ?? .label
             }
         }
     }

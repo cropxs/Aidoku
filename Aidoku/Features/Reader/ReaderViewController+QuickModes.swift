@@ -5,17 +5,107 @@
 //  Top-right reader menu for switching vertical scroll feel and horizontal progress scrubbing modes.
 //
 
+import SwiftUI
 import UIKit
 
 extension ReaderViewController {
     func makeReaderQuickModeButton() -> UIButton {
         let button = UIButton(type: .system)
         button.setImage(
-            UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)),
+            UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
             for: .normal
         )
         button.showsMenuAsPrimaryAction = true
         return button
+    }
+
+    func makeTopBarUnifiedRightPill(
+        screenshotButton: UIButton,
+        settingsButton: UIButton,
+        quickModeButton: UIButton
+    ) -> UIView {
+        let height: CGFloat = 34
+        let iconWidth: CGFloat = 34
+        let dividerWidth: CGFloat = 0.5
+        let settingsWidth = max(ceil(settingsButton.bounds.width), 42)
+        let totalWidth = iconWidth + dividerWidth + settingsWidth + dividerWidth + iconWidth
+
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: totalWidth, height: height))
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blur.alpha = 0.8
+        blur.frame = container.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(blur)
+
+        func makeDivider(x: CGFloat) -> UIView {
+            let line = UIView(frame: CGRect(x: x, y: (height - 16) / 2, width: dividerWidth, height: 16))
+            line.backgroundColor = UIColor.separator.withAlphaComponent(0.45)
+            return line
+        }
+
+        screenshotButton.frame = CGRect(x: 0, y: 0, width: iconWidth, height: height)
+        let divider1 = makeDivider(x: iconWidth)
+        settingsButton.frame = CGRect(x: iconWidth + dividerWidth, y: 0, width: settingsWidth, height: height)
+        let divider2 = makeDivider(x: iconWidth + dividerWidth + settingsWidth)
+        quickModeButton.frame = CGRect(
+            x: iconWidth + dividerWidth + settingsWidth + dividerWidth,
+            y: 0,
+            width: iconWidth,
+            height: height
+        )
+
+        container.addSubview(screenshotButton)
+        container.addSubview(divider1)
+        container.addSubview(settingsButton)
+        container.addSubview(divider2)
+        container.addSubview(quickModeButton)
+
+        container.layer.cornerRadius = height / 2
+        container.layer.borderWidth = 0.5
+        container.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        container.clipsToBounds = true
+        return container
+    }
+
+    @objc func openLongScreenshot() {
+        (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
+
+        guard
+            !(reader is ReaderTextViewController),
+            !(reader is ReaderPagedTextViewController),
+            !pages.isEmpty,
+            pages.contains(where: { $0.type == .imagePage && !$0.isTextPage })
+        else {
+            let alert = UIAlertController(
+                title: NSLocalizedString("LONG_SCREENSHOT"),
+                message: NSLocalizedString("LONG_SCREENSHOT_NO_IMAGE_PAGES"),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: NSLocalizedString("OK"), style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+
+        let backgroundMode = UserDefaults.standard.string(forKey: "Reader.backgroundColor")
+        let bgColor: UIColor = switch backgroundMode {
+            case "system", "auto":
+                .systemBackground
+            case "white":
+                .white
+            default:
+                .black
+        }
+
+        let controller = UIHostingController(
+            rootView: ReaderLongScreenshotView(
+                pages: pages,
+                initialPage: currentPage,
+                source: source,
+                temporaryPageStore: temporaryPageStore,
+                readerBackgroundColor: bgColor
+            )
+        )
+        present(controller, animated: true)
     }
 
     func readerType(for mode: ReadingMode) -> Reader {

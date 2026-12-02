@@ -8,34 +8,38 @@
 import UIKit
 
 extension UINavigationItem {
-
     func setTitle(upper: String?, lower: String) {
-        if let upper = upper {
+        let lowerLabel = UILabel()
+        lowerLabel.text = lower
+        lowerLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        lowerLabel.textAlignment = .center
+        lowerLabel.lineBreakMode = .byTruncatingTail
+        lowerLabel.sizeToFit()
+
+        var arrangedSubviews: [UIView] = []
+        var maxLabelWidth = lowerLabel.bounds.width
+
+        if let upper, !upper.isEmpty {
             let upperLabel = UILabel()
             upperLabel.text = upper
             upperLabel.font = UIFont.systemFont(ofSize: 11)
             upperLabel.textColor = .secondaryLabel
-
-            let lowerLabel = UILabel()
-            lowerLabel.text = lower
-            lowerLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-            lowerLabel.textAlignment = .center
-
-            let stackView = UIStackView(arrangedSubviews: [upperLabel, lowerLabel])
-            stackView.distribution = .equalCentering
-            stackView.axis = .vertical
-            stackView.alignment = .center
-
-            let width = max(upperLabel.frame.size.width, lowerLabel.frame.size.width)
-            stackView.frame = CGRect(x: 0, y: 0, width: width, height: 35)
-
+            upperLabel.textAlignment = .center
+            upperLabel.lineBreakMode = .byTruncatingTail
             upperLabel.sizeToFit()
-            lowerLabel.sizeToFit()
-
-            self.titleView = stackView
-        } else {
-            self.titleView = nil
-            self.title = lower
+            maxLabelWidth = max(maxLabelWidth, upperLabel.bounds.width)
+            arrangedSubviews.append(upperLabel)
         }
+        arrangedSubviews.append(lowerLabel)
+
+        let stackView = UIStackView(arrangedSubviews: arrangedSubviews)
+        stackView.distribution = .fill
+        stackView.axis = .vertical
+        stackView.alignment = .center
+        stackView.spacing = 1
+        stackView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        stackView.frame = CGRect(x: 0, y: 0, width: max(maxLabelWidth, 40), height: 34)
+
+        self.titleView = stackView
     }
 }
