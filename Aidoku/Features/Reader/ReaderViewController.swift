@@ -127,6 +127,8 @@ class ReaderViewController: BaseObservingViewController {
     var horizontalScrubState = HorizontalScrubState()
 
     lazy var readerQuickModeButton = makeReaderQuickModeButton()
+    lazy var screenshotCaptureBar = makeScreenshotCaptureBar()
+    var pagedScreenshotCaptureState: PagedScreenshotCaptureState?
 
     private var squeezeTimer: Timer?
     private var longSqueezeTimer: Timer?
@@ -236,29 +238,6 @@ class ReaderViewController: BaseObservingViewController {
         }
     }
 
-    /// Wraps a top bar button in its pill background: the same
-    /// .systemMaterial blur at 80% opacity as the bottom bar, so the
-    /// buttons read the same over the manga art now that the bar
-    /// itself has no background. The container has an explicit frame
-    /// because bar button custom views are sized from their frame.
-    private func makeTopBarPillButton(_ button: UIButton, width: CGFloat) -> UIView {
-        let height: CGFloat = 34
-        let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height))
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        blur.alpha = 0.8
-        blur.frame = container.bounds
-        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        container.addSubview(blur)
-        button.frame = container.bounds
-        button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        container.addSubview(button)
-        container.layer.cornerRadius = height / 2
-        container.layer.borderWidth = 0.5
-        container.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
-        container.clipsToBounds = true
-        return container
-    }
-
     override func configure() {
         node.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = false
@@ -270,7 +249,7 @@ class ReaderViewController: BaseObservingViewController {
         )
         closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
         navigationItem.leftBarButtonItems = [
-            UIBarButtonItem(customView: makeTopBarPillButton(closeButton, width: 34))
+            UIBarButtonItem(customView: makeTopBarPillButton(closeButton, width: 44))
         ]
 
         let screenshotButton = UIButton(type: .system)
@@ -284,7 +263,7 @@ class ReaderViewController: BaseObservingViewController {
         let settingsButton = UIButton(type: .system)
         settingsButton.setTitle(NSLocalizedString("READER_SETTINGS_SHORT"), for: .normal)
         settingsButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        settingsButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        settingsButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 13, bottom: 0, right: 13)
         settingsButton.sizeToFit()
         settingsButton.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
 
@@ -345,6 +324,8 @@ class ReaderViewController: BaseObservingViewController {
         view.addSubview(bottomBar)
         view.addSubview(sliderExtensionView)
         view.addSubview(scrubHudView)
+        configureScreenshotCaptureBar()
+        view.addSubview(screenshotCaptureBar)
         // The navigation controller's toolbar stays hidden: this
         // reader's bottom bar is bottomBar above.
         navigationController?.isToolbarHidden = true
@@ -419,6 +400,10 @@ class ReaderViewController: BaseObservingViewController {
 
             scrubHudView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             scrubHudView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -24),
+
+            screenshotCaptureBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            screenshotCaptureBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            screenshotCaptureBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
 
             bottomBarBlurView.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
             bottomBarBlurView.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
@@ -942,6 +927,7 @@ extension ReaderViewController {
                 }
         }
         if let pageController {
+            cancelLongScreenshotCapture()
             if let webtoonReader = reader as? ReaderWebtoonViewController {
                 webtoonReader.stopAutoScroll()
             }
@@ -1291,6 +1277,9 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         currentPosition = position
         toolbarView.currentPage = page
         toolbarView.updateSliderPosition()
+        if pagedScreenshotCaptureState != nil {
+            recordPagedCapturePages(pages)
+        }
         // Mark as completed when reaching the last page
         // Exception: Don't mark for the pre-pagination placeholder (single text page before
         // ReaderPagedTextViewController has paginated it). Once paginated, even single-page
@@ -1580,7 +1569,9 @@ extension ReaderViewController {
 
         // toggle bars when tapping safe areas
         if singleTapLookupEnabled, isReaderControlToggleTapZone(point) {
-            toggleBarVisibility()
+            if !isCapturingLongScreenshot {
+                toggleBarVisibility()
+            }
             return
         }
 
@@ -1605,7 +1596,9 @@ extension ReaderViewController {
         }
 
         guard let reader, let tapZone else {
-            toggleBarVisibility()
+            if !isCapturingLongScreenshot {
+                toggleBarVisibility()
+            }
             return
         }
 
@@ -1635,7 +1628,7 @@ extension ReaderViewController {
                     case .right: reader.moveRight()
                 }
             }
-        } else {
+        } else if !isCapturingLongScreenshot {
             toggleBarVisibility()
         }
     }

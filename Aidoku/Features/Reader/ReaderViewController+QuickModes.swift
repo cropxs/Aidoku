@@ -9,6 +9,24 @@ import SwiftUI
 import UIKit
 
 extension ReaderViewController {
+    func makeTopBarPillButton(_ button: UIButton, width: CGFloat) -> UIView {
+        let height: CGFloat = 34
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blur.alpha = 0.8
+        blur.frame = container.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(blur)
+        button.frame = container.bounds
+        button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(button)
+        container.layer.cornerRadius = height / 2
+        container.layer.borderWidth = 0.5
+        container.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        container.clipsToBounds = true
+        return container
+    }
+
     func makeReaderQuickModeButton() -> UIButton {
         let button = UIButton(type: .system)
         button.setImage(
@@ -25,10 +43,11 @@ extension ReaderViewController {
         quickModeButton: UIButton
     ) -> UIView {
         let height: CGFloat = 34
-        let iconWidth: CGFloat = 34
+        let edgeInset: CGFloat = 7
+        let iconWidth: CGFloat = 38
         let dividerWidth: CGFloat = 0.5
-        let settingsWidth = max(ceil(settingsButton.bounds.width), 42)
-        let totalWidth = iconWidth + dividerWidth + settingsWidth + dividerWidth + iconWidth
+        let settingsWidth = max(ceil(settingsButton.bounds.width), 48)
+        let totalWidth = edgeInset + iconWidth + dividerWidth + settingsWidth + dividerWidth + iconWidth + edgeInset
 
         let container = UIView(frame: CGRect(x: 0, y: 0, width: totalWidth, height: height))
         let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
@@ -43,16 +62,16 @@ extension ReaderViewController {
             return line
         }
 
-        screenshotButton.frame = CGRect(x: 0, y: 0, width: iconWidth, height: height)
-        let divider1 = makeDivider(x: iconWidth)
-        settingsButton.frame = CGRect(x: iconWidth + dividerWidth, y: 0, width: settingsWidth, height: height)
-        let divider2 = makeDivider(x: iconWidth + dividerWidth + settingsWidth)
-        quickModeButton.frame = CGRect(
-            x: iconWidth + dividerWidth + settingsWidth + dividerWidth,
-            y: 0,
-            width: iconWidth,
-            height: height
-        )
+        let divider1X = edgeInset + iconWidth
+        let settingsX = divider1X + dividerWidth
+        let divider2X = settingsX + settingsWidth
+        let quickX = divider2X + dividerWidth
+
+        screenshotButton.frame = CGRect(x: edgeInset, y: 0, width: iconWidth, height: height)
+        let divider1 = makeDivider(x: divider1X)
+        settingsButton.frame = CGRect(x: settingsX, y: 0, width: settingsWidth, height: height)
+        let divider2 = makeDivider(x: divider2X)
+        quickModeButton.frame = CGRect(x: quickX, y: 0, width: iconWidth, height: height)
 
         container.addSubview(screenshotButton)
         container.addSubview(divider1)
@@ -65,47 +84,6 @@ extension ReaderViewController {
         container.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
         container.clipsToBounds = true
         return container
-    }
-
-    @objc func openLongScreenshot() {
-        (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
-
-        guard
-            !(reader is ReaderTextViewController),
-            !(reader is ReaderPagedTextViewController),
-            !pages.isEmpty,
-            pages.contains(where: { $0.type == .imagePage && !$0.isTextPage })
-        else {
-            let alert = UIAlertController(
-                title: NSLocalizedString("LONG_SCREENSHOT"),
-                message: NSLocalizedString("LONG_SCREENSHOT_NO_IMAGE_PAGES"),
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: NSLocalizedString("OK"), style: .cancel))
-            present(alert, animated: true)
-            return
-        }
-
-        let backgroundMode = UserDefaults.standard.string(forKey: "Reader.backgroundColor")
-        let bgColor: UIColor = switch backgroundMode {
-            case "system", "auto":
-                .systemBackground
-            case "white":
-                .white
-            default:
-                .black
-        }
-
-        let controller = UIHostingController(
-            rootView: ReaderLongScreenshotView(
-                pages: pages,
-                initialPage: currentPage,
-                source: source,
-                temporaryPageStore: temporaryPageStore,
-                readerBackgroundColor: bgColor
-            )
-        )
-        present(controller, animated: true)
     }
 
     func readerType(for mode: ReadingMode) -> Reader {

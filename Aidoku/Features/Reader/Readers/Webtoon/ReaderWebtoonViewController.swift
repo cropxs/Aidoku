@@ -35,9 +35,9 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var loadingNext = false
 
     // The chapters currently shown in the reader view
-    private var chapters: [AidokuRunner.Chapter] = []
+    var chapters: [AidokuRunner.Chapter] = []
     // The pages corresponding to the `chapters` variable
-    private var pages: [[Page]] = []
+    var pages: [[Page]] = []
     /// Set after a chapter switch during one drag/fling, so a single
     /// swipe can move at most one chapter (see scrollViewDidScroll).
     /// Reset when a new drag starts and when scrolling settles.
@@ -72,6 +72,12 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var verticalScrollMode: ReaderSettings.VerticalScrollMode = AppSettings.reader.verticalScrollMode.get()
     private var dragStartContentOffsetY: CGFloat = 0
     private var defaultPreloadTuning: ASRangeTuningParameters?
+
+    var screenshotCaptureSession: WebtoonScreenshotCaptureSession?
+    var onScreenshotCaptureProgress: ((Int, Int) -> Void)?
+    var isCapturingScreenshot: Bool {
+        screenshotCaptureSession != nil
+    }
 
     var isActivelyScrolling: Bool {
         isContentScrolling
@@ -243,6 +249,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     private func canTrimSection(at index: Int) -> Bool {
         guard
+            !isCapturingScreenshot,
             chapters.count > maxRetainedChapters,
             pages.indices.contains(index),
             chapters.indices.contains(index),
@@ -536,6 +543,10 @@ extension ReaderWebtoonViewController {
         if previousPage != page {
             previousPage = page
             delegate?.setCurrentPage(page, position: nil)
+        }
+
+        if isCapturingScreenshot {
+            updateLongScreenshotCaptureOnScroll()
         }
 
         if infinite {

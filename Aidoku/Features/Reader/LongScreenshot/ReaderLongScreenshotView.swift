@@ -2,8 +2,8 @@
 //  ReaderLongScreenshotView.swift
 //  Aidoku
 //
-//  SwiftUI sheet for selecting up to 5 pages, stitching an exact pixel-aligned
-//  long screenshot, previewing it, and saving to Photos or sharing.
+//  Previews the stitched long screenshot(s) generated from manual scrolling/paging,
+//  lets the user adjust quality/spacing/border crop, save all parts to Photos, or share.
 //
 
 import AidokuRunner
@@ -12,24 +12,22 @@ import SwiftUI
 import UIKit
 
 struct ReaderLongScreenshotView: View {
-    let pages: [Page]
-    let initialStartPage: Int
+    let slices: [ReaderLongScreenshotSlice]
     let source: AidokuRunner.Source?
     let temporaryPageStore: ReaderTemporaryPageStore
     let readerBackgroundColor: UIColor
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var startPage: Int
-    @State private var endPage: Int
     @State private var quality: ReaderLongScreenshotQuality = .high
     @State private var includePageSpacing = false
     @State private var cropBorders = UserDefaults.standard.bool(forKey: "Reader.cropBorders")
+    @State private var showOptions = false
 
     @State private var isGenerating = false
     @State private var loadedCount = 0
     @State private var totalToLoad = 0
-    @State private var stitchedImage: UIImage?
+    @State private var result: ReaderLongScreenshotResult?
     @State private var errorMessage: String?
 
     @State private var isSavingToPhotos = false
@@ -37,36 +35,22 @@ struct ReaderLongScreenshotView: View {
     @State private var showPhotosDeniedAlert = false
     @State private var showShareSheet = false
 
-    private var totalPages: Int {
-        pages.count
-    }
-
-    init(
-        pages: [Page],
-        initialPage: Int,
-        source: AidokuRunner.Source?,
-        temporaryPageStore: ReaderTemporaryPageStore,
-        readerBackgroundColor: UIColor
-    ) {
-        self.pages = pages
-        self.source = source
-        self.temporaryPageStore = temporaryPageStore
-        self.readerBackgroundColor = readerBackgroundColor
-
-        let clampedStart = max(1, min(initialPage, max(pages.count, 1)))
-        let clampedEnd = min(max(pages.count, 1), clampedStart + ReaderLongScreenshotService.maxPageCount - 1)
-        self.initialStartPage = clampedStart
-        _startPage = State(initialValue: clampedStart)
-        _endPage = State(initialValue: clampedEnd)
-    }
-
     var body: some View {
         PlatformNavigationStack {
             VStack(spacing: 0) {
-                if let stitchedImage {
-                    previewSection(image: stitchedImage)
+                if showOptions {
+                    optionsPanel
+                    Divider()
+                }
+
+                if isGenerating {
+                    generatingState
+                } else if let errorMessage {
+                    errorState(message: errorMessage)
+                } else if let result, !result.images.isEmpty {
+                    previewSection(result: result)
                 } else {
-                    configForm
+                    Color.clear
                 }
             }
             .navigationTitle(NSLocalizedString("LONG_SCREENSHOT"))
@@ -77,16 +61,15 @@ struct ReaderLongScreenshotView: View {
                         dismiss()
                     }
                 }
-                if stitchedImage != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(NSLocalizedString("LONG_SCREENSHOT_RESELECT")) {
-                            withAnimation {
-                                stitchedImage = nil
-                                savedToPhotos = false
-                                errorMessage = nil
-                            }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation {
+                            showOptions.toggle()
                         }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
                     }
+                    .disabled(isGenerating)
                 }
             }
             .alert(NSLocalizedString("ENABLE_PERMISSION"), isPresented: $showPhotosDeniedAlert) {
@@ -100,143 +83,124 @@ struct ReaderLongScreenshotView: View {
                 Text(NSLocalizedString("PHOTOS_ACCESS_DENIED_TEXT"))
             }
             .sheet(isPresented: $showShareSheet) {
-                if let stitchedImage {
-                    ActivityShareSheet(items: [stitchedImage])
+                if let result, !result.images.isEmpty {
+                    ActivityShareSheet(items: result.images)
                 }
+            }
+            .task {
+                if result == nil && !isGenerating {
+                    await generateScreenshot()
+                }
+            }
+            .onChange(of: quality) { _ in
+                Task { await generateScreenshot() }
+            }
+            .onChange(of: includePageSpacing) { _ in
+                Task { await generateScreenshot() }
+            }
+            .onChange(of: cropBorders) { _ in
+                Task { await generateScreenshot() }
             }
         }
     }
 
-    private var configForm: some View {
-        List {
-            Section {
-                HStack {
-                    Text(NSLocalizedString("LONG_SCREENSHOT_START_PAGE"))
-                    Spacer()
-                    Stepper(
-                        String(format: NSLocalizedString("LONG_SCREENSHOT_PAGE_INDEX_FORMAT"), startPage),
-                        value: Binding(
-                            get: { startPage },
-                            set: { updateStartPage($0) }
-                        ),
-                        in: 1...max(totalPages, 1)
-                    )
-                    .fixedSize()
+    private var optionsPanel: some View {
+        VStack(spacing: 10) {
+            Picker(NSLocalizedString("LONG_SCREENSHOT_QUALITY"), selection: $quality) {
+                ForEach(ReaderLongScreenshotQuality.allCases) { option in
+                    Text(option.title).tag(option)
                 }
+            }
+            .pickerStyle(.segmented)
 
-                HStack {
-                    Text(NSLocalizedString("LONG_SCREENSHOT_END_PAGE"))
-                    Spacer()
-                    Stepper(
-                        String(format: NSLocalizedString("LONG_SCREENSHOT_PAGE_INDEX_FORMAT"), endPage),
-                        value: Binding(
-                            get: { endPage },
-                            set: { updateEndPage($0) }
-                        ),
-                        in: startPage...min(totalPages, startPage + ReaderLongScreenshotService.maxPageCount - 1)
-                    )
-                    .fixedSize()
-                }
+            Toggle(NSLocalizedString("LONG_SCREENSHOT_KEEP_SPACING"), isOn: $includePageSpacing)
+                .font(.subheadline)
+            Toggle(NSLocalizedString("CROP_BORDERS"), isOn: $cropBorders)
+                .font(.subheadline)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        quickRangeButton(count: 1, label: NSLocalizedString("LONG_SCREENSHOT_CURRENT_ONLY"))
-                        quickRangeButton(count: 3, label: String(format: NSLocalizedString("LONG_SCREENSHOT_PAGES_COUNT_FORMAT"), 3))
-                        quickRangeButton(count: 5, label: String(format: NSLocalizedString("LONG_SCREENSHOT_PAGES_COUNT_FORMAT"), 5))
-                    }
-                    .padding(.vertical, 2)
-                }
-            } header: {
-                Text(NSLocalizedString("LONG_SCREENSHOT_RANGE_HEADER"))
-            } footer: {
-                Text(
-                    String(
-                        format: NSLocalizedString("LONG_SCREENSHOT_RANGE_FOOTER_FORMAT"),
-                        startPage,
-                        endPage,
-                        endPage - startPage + 1,
-                        ReaderLongScreenshotService.maxPageCount
-                    )
+    private var generatingState: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .scaleEffect(1.1)
+            Text(
+                String(
+                    format: NSLocalizedString("LONG_SCREENSHOT_PROGRESS_FORMAT"),
+                    loadedCount,
+                    max(totalToLoad, 1)
                 )
-            }
-
-            Section(NSLocalizedString("LONG_SCREENSHOT_OPTIONS_HEADER")) {
-                Picker(NSLocalizedString("LONG_SCREENSHOT_QUALITY"), selection: $quality) {
-                    ForEach(ReaderLongScreenshotQuality.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                Toggle(NSLocalizedString("LONG_SCREENSHOT_KEEP_SPACING"), isOn: $includePageSpacing)
-                Toggle(NSLocalizedString("CROP_BORDERS"), isOn: $cropBorders)
-            }
-
-            if let errorMessage {
-                Section {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle")
-                        .foregroundColor(.red)
-                        .font(.subheadline)
-                }
-            }
-
-            Section {
-                Button {
-                    Task { await generateScreenshot() }
-                } label: {
-                    HStack {
-                        Spacer()
-                        if isGenerating {
-                            ProgressView()
-                                .padding(.trailing, 6)
-                            Text(
-                                String(
-                                    format: NSLocalizedString("LONG_SCREENSHOT_PROGRESS_FORMAT"),
-                                    loadedCount,
-                                    max(totalToLoad, 1)
-                                )
-                            )
-                        } else {
-                            Label(NSLocalizedString("LONG_SCREENSHOT_GENERATE"), systemImage: "camera.viewfinder")
-                                .font(.headline)
-                        }
-                        Spacer()
-                    }
-                }
-                .disabled(isGenerating || totalPages == 0)
-            }
+            )
+            .font(.subheadline)
+            .foregroundColor(.secondary)
         }
-        .listStyle(.insetGrouped)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func previewSection(image: UIImage) -> some View {
+    private func errorState(message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 36))
+                .foregroundColor(.red)
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            Button(NSLocalizedString("RETRY")) {
+                Task { await generateScreenshot() }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func previewSection(result: ReaderLongScreenshotResult) -> some View {
         VStack(spacing: 0) {
-            ScrollView([.vertical]) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
-                    .background(Color(uiColor: readerBackgroundColor))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 16) {
+                    ForEach(Array(result.images.enumerated()), id: \.offset) { idx, image in
+                        VStack(alignment: .leading, spacing: 6) {
+                            if result.images.count > 1 {
+                                Text(
+                                    String(
+                                        format: NSLocalizedString("LONG_SCREENSHOT_PART_HEADER_FORMAT"),
+                                        idx + 1,
+                                        result.images.count
+                                    )
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.secondary)
+                            }
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity)
+                                .background(Color(uiColor: readerBackgroundColor))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5)
+                                )
+                        }
+                    }
+                }
+                .padding(12)
             }
 
             Divider()
 
             VStack(spacing: 10) {
-                Text(
-                    String(
-                        format: NSLocalizedString("LONG_SCREENSHOT_RESULT_INFO_FORMAT"),
-                        startPage,
-                        endPage,
-                        Int(image.size.width * image.scale),
-                        Int(image.size.height * image.scale)
-                    )
-                )
-                .font(.caption)
-                .foregroundColor(.secondary)
+                Text(summaryText(for: result))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
                 HStack(spacing: 12) {
                     Button {
-                        Task { await saveToPhotoLibrary(image) }
+                        Task { await saveToPhotoLibrary(result.images) }
                     } label: {
                         HStack {
                             Spacer()
@@ -273,61 +237,51 @@ struct ReaderLongScreenshotView: View {
         }
     }
 
-    private func quickRangeButton(count: Int, label: String) -> some View {
-        let targetEnd = min(totalPages, startPage + count - 1)
-        let isSelected = endPage == targetEnd
-        return Button(label) {
-            endPage = targetEnd
+    private func summaryText(for result: ReaderLongScreenshotResult) -> String {
+        let totalHeight = result.images.reduce(0) { $0 + Int($1.size.height * $1.scale) }
+        let width = result.images.first.map { Int($0.size.width * $0.scale) } ?? 0
+        if result.images.count > 1 {
+            return String(
+                format: NSLocalizedString("LONG_SCREENSHOT_MULTI_SUMMARY_FORMAT"),
+                result.images.count,
+                width,
+                totalHeight
+            )
+        } else {
+            return String(
+                format: NSLocalizedString("LONG_SCREENSHOT_SINGLE_SUMMARY_FORMAT"),
+                width,
+                totalHeight
+            )
         }
-        .font(.caption.weight(.medium))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(isSelected ? Color.accentColor.opacity(0.18) : Color(uiColor: .secondarySystemFill))
-        .foregroundColor(isSelected ? .accentColor : .primary)
-        .clipShape(Capsule())
-    }
-
-    private func updateStartPage(_ newValue: Int) {
-        let clamped = max(1, min(newValue, max(totalPages, 1)))
-        startPage = clamped
-        if endPage < clamped {
-            endPage = clamped
-        } else if endPage - clamped + 1 > ReaderLongScreenshotService.maxPageCount {
-            endPage = min(totalPages, clamped + ReaderLongScreenshotService.maxPageCount - 1)
-        }
-    }
-
-    private func updateEndPage(_ newValue: Int) {
-        let maxAllowed = min(totalPages, startPage + ReaderLongScreenshotService.maxPageCount - 1)
-        endPage = max(startPage, min(newValue, maxAllowed))
     }
 
     private func generateScreenshot() async {
         isGenerating = true
         errorMessage = nil
         savedToPhotos = false
-        let total = max(1, endPage - startPage + 1)
         loadedCount = 0
-        totalToLoad = total
+        totalToLoad = max(slices.count, 1)
         defer { isGenerating = false }
 
         do {
-            let result = try await ReaderLongScreenshotService.generateLongScreenshot(
-                pages: pages,
-                range: startPage...endPage,
+            let textColor = UIColor.label
+            let secondaryColor = UIColor.secondaryLabel
+            let generated = try await ReaderLongScreenshotService.generateLongScreenshot(
+                slices: slices,
                 source: source,
                 temporaryPageStore: temporaryPageStore,
                 quality: quality,
                 cropBorders: cropBorders,
                 pageSpacing: includePageSpacing ? 12 : 0,
-                backgroundColor: readerBackgroundColor
-            ) { done, count in
+                backgroundColor: readerBackgroundColor,
+                textColor: textColor,
+                secondaryTextColor: secondaryColor
+            ) { done, total in
                 loadedCount = done
-                totalToLoad = count
+                totalToLoad = total
             }
-            withAnimation {
-                stitchedImage = result
-            }
+            result = generated
         } catch is CancellationError {
             return
         } catch {
@@ -335,7 +289,7 @@ struct ReaderLongScreenshotView: View {
         }
     }
 
-    private func saveToPhotoLibrary(_ image: UIImage) async {
+    private func saveToPhotoLibrary(_ images: [UIImage]) async {
         isSavingToPhotos = true
         defer { isSavingToPhotos = false }
 
@@ -350,7 +304,9 @@ struct ReaderLongScreenshotView: View {
 
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
+                for image in images {
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }
             }
             savedToPhotos = true
         } catch {
