@@ -69,6 +69,18 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var autoScrollLastTimestamp: CFTimeInterval?
     private var autoScrollPausedForUserInteraction = false
 
+    private var verticalScrollMode: ReaderSettings.VerticalScrollMode = AppSettings.reader.verticalScrollMode.get()
+    private var dragStartContentOffsetY: CGFloat = 0
+    private var defaultPreloadTuning: ASRangeTuningParameters?
+
+    var isActivelyScrolling: Bool {
+        isContentScrolling
+    }
+
+    func setHorizontalScrubLocked(_ locked: Bool) {
+        scrollView.isScrollEnabled = !locked
+    }
+
     private(set) var isAutoScrolling = false {
         didSet {
             guard isAutoScrolling != oldValue else { return }
@@ -104,6 +116,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 //        collectionNode.isPrefetchingEnabled = true
 
         // override texture's automatic decreased preloading range
+        defaultPreloadTuning = collectionNode.tuningParameters(for: .full, rangeType: .preload)
         collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .display), for: .minimum, rangeType: .display)
         collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .preload), for: .minimum, rangeType: .preload)
         collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .display), for: .lowMemory, rangeType: .display)
@@ -117,6 +130,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         scrollView.scrollsToTop = false // dont want status bar tap to work
         scrollView.panGestureRecognizer.addTarget(self, action: #selector(handleAutoScrollPan(_:)))
         scrollNode.insetsLayoutMarginsFromSafeArea = false
+        applyVerticalScrollMode()
 
         if #available(iOS 27.0, *) {
             scrollView.topEdgeEffect.style = .soft
@@ -167,6 +181,10 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         addObserver(forName: "Reader.pagesToPreload") { [weak self] notification in
             self?.pagesToPreload = notification.object as? Int
                 ?? UserDefaults.standard.integer(forKey: "Reader.pagesToPreload")
+        }
+        addObserver(forName: AppSettings.reader.verticalScrollMode.key) { [weak self] _ in
+            self?.verticalScrollMode = AppSettings.reader.verticalScrollMode.get()
+            self?.applyVerticalScrollMode()
         }
         addObserver(forName: .readerShowingBars) { [weak self] _ in
             self?.setLiveTextButtonHidden(false)
@@ -316,6 +334,28 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         let language = chapter?.language ?? viewModel.source?.languages.first
         zoomView.doubleTapEnabled = !AppSettings.dictionary.isReaderDoubleTapDisabled(language: language)
     }
+
+    private func applyVerticalScrollMode() {
+        scrollView.decelerationRate = verticalScrollMode.decelerationRate
+        switch verticalScrollMode {
+            case .standard, .snappyPaging:
+                if let defaultPreloadTuning {
+                    collectionNode.setTuningParameters(defaultPreloadTuning, for: .full, rangeType: .preload)
+                    collectionNode.setTuningParameters(defaultPreloadTuning, for: .minimum, rangeType: .preload)
+                    collectionNode.setTuningParameters(defaultPreloadTuning, for: .lowMemory, rangeType: .preload)
+                }
+            case .smoothCoasting:
+                if let base = defaultPreloadTuning {
+                    let expanded = ASRangeTuningParameters(
+                        leadingBufferScreenfuls: max(base.leadingBufferScreenfuls, 3.5),
+                        trailingBufferScreenfuls: max(base.trailingBufferScreenfuls, 2)
+                    )
+                    collectionNode.setTuningParameters(expanded, for: .full, rangeType: .preload)
+                    collectionNode.setTuningParameters(expanded, for: .minimum, rangeType: .preload)
+                    collectionNode.setTuningParameters(expanded, for: .lowMemory, rangeType: .preload)
+                }
+        }
+    }
 }
 
 // MARK: - Auto Scroll
@@ -418,12 +458,28 @@ extension ReaderWebtoonViewController {
 extension ReaderWebtoonViewController {
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         super.scrollViewWillBeginDragging(scrollView)
+        dragStartContentOffsetY = scrollView.contentOffset.y
         // A new drag may move to the next/previous chapter once.
         didMoveChapterDuringCurrentScroll = false
         restorePreloadRange()
         pauseAutoScroll()
         setLiveTextButtonHidden(true)
         updateContentScrollingState()
+    }
+
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard !isZooming, !isSliding, !isAutoScrolling else { return }
+        verticalScrollMode.adjustTargetContentOffset(
+            targetContentOffset,
+            in: scrollView,
+            velocity: velocity,
+            dragStartY: dragStartContentOffsetY,
+            viewportHeight: collectionNode.bounds.height
+        )
     }
 
     // Update current page when scrolling
@@ -982,31 +1038,30 @@ extension ReaderWebtoonViewController {
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
     func moveLeft() {
+        let step = collectionNode.bounds.height * verticalScrollMode.tapStepMultiplier
+        let animated = verticalScrollMode.tapAnimated(
+            defaultAnimateSetting: UserDefaults.standard.bool(forKey: "Reader.animatePageTransitions")
+        )
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
-            y: max(
-                0,
-                collectionNode.contentOffset.y - collectionNode.bounds.height * 2/3
-            )
+            y: max(0, collectionNode.contentOffset.y - step)
         )
-        scrollView.setContentOffset(
-            offset,
-            animated: UserDefaults.standard.bool(forKey: "Reader.animatePageTransitions")
-        )
+        scrollView.setContentOffset(offset, animated: animated)
     }
 
     func moveRight() {
+        let step = collectionNode.bounds.height * verticalScrollMode.tapStepMultiplier
+        let animated = verticalScrollMode.tapAnimated(
+            defaultAnimateSetting: UserDefaults.standard.bool(forKey: "Reader.animatePageTransitions")
+        )
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
             y: min(
                 scrollView.contentSize.height - scrollView.bounds.height,
-                collectionNode.contentOffset.y + collectionNode.bounds.height * 2/3
+                collectionNode.contentOffset.y + step
             )
         )
-        scrollView.setContentOffset(
-            offset,
-            animated: UserDefaults.standard.bool(forKey: "Reader.animatePageTransitions")
-        )
+        scrollView.setContentOffset(offset, animated: animated)
     }
 
     func sliderMoved(value: CGFloat) {

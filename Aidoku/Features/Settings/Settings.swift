@@ -434,6 +434,24 @@ extension Settings {
                 value: .toggle(.init())
             ),
             .init(
+                key: AppSettings.reader.horizontalScrubMode.key,
+                title: NSLocalizedString("HORIZONTAL_SCRUB_MODE"),
+                notification: .init(AppSettings.reader.horizontalScrubMode.key),
+                value: .select(.init(
+                    values: ReaderSettings.HorizontalScrubMode.allCases.map(\.rawValue),
+                    titles: ReaderSettings.HorizontalScrubMode.allCases.map(\.title)
+                ))
+            ),
+            .init(
+                key: AppSettings.reader.verticalScrollMode.key,
+                title: NSLocalizedString("VERTICAL_SCROLL_MODE"),
+                notification: .init(AppSettings.reader.verticalScrollMode.key),
+                value: .select(.init(
+                    values: ReaderSettings.VerticalScrollMode.allCases.map(\.rawValue),
+                    titles: ReaderSettings.VerticalScrollMode.allCases.map(\.title)
+                ))
+            ),
+            .init(
                 key: "Reader.backgroundColor",
                 title: NSLocalizedString("READER_BG_COLOR"),
                 value: .select(.init(

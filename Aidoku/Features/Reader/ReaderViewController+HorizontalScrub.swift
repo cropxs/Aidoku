@@ -3,13 +3,15 @@
 //  Aidoku
 //
 //  Horizontal swipe-to-scrub gesture linked with the reader progress slider.
-//  Single-finger horizontal swipe in vertical/webtoon modes; two-finger horizontal swipe in LTR/RTL paged modes.
+//  Supports 4 configurable modes to prevent accidental triggers while scrolling vertically.
 //
 
 import UIKit
 
 struct HorizontalScrubState {
     var startValue: CGFloat = 0
+    var anchorTranslationX: CGFloat = 0
+    var isPendingActivation = false
     var isActive = false
     var revealedBottomBarForScrub = false
     var hideWorkItem: DispatchWorkItem?
@@ -27,6 +29,7 @@ extension ReaderViewController {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleHorizontalScrub(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
         pan.delegate = self
         view.addGestureRecognizer(pan)
         horizontalScrubPanGesture = pan
@@ -45,7 +48,12 @@ extension ReaderViewController {
         horizontalScrubState.revealedBottomBarForScrub = false
     }
 
+    private var horizontalScrubMode: ReaderSettings.HorizontalScrubMode {
+        AppSettings.reader.horizontalScrubMode.get()
+    }
+
     private var supportsSingleFingerHorizontalScrub: Bool {
+        guard horizontalScrubMode != .twoFinger else { return false }
         if reader is ReaderWebtoonViewController || reader is ReaderTextViewController {
             return true
         }
@@ -56,6 +64,9 @@ extension ReaderViewController {
     }
 
     private var supportsTwoFingerHorizontalScrub: Bool {
+        if horizontalScrubMode == .twoFinger {
+            return reader != nil
+        }
         if reader is ReaderPagedViewController && (readingMode == .ltr || readingMode == .rtl) {
             return true
         }
@@ -75,6 +86,27 @@ extension ReaderViewController {
         return false
     }
 
+    private var isReaderActivelyScrolling: Bool {
+        if let webtoon = reader as? ReaderWebtoonViewController {
+            return webtoon.isActivelyScrolling
+        }
+        if let text = reader as? ReaderTextViewController {
+            return text.isActivelyScrolling
+        }
+        if let paged = reader as? ReaderPagedViewController {
+            return paged.isActivelyTransitioning
+        }
+        return false
+    }
+
+    private func setVerticalScrollEnabled(_ enabled: Bool) {
+        if let webtoon = reader as? ReaderWebtoonViewController {
+            webtoon.setHorizontalScrubLocked(!enabled)
+        } else if let text = reader as? ReaderTextViewController {
+            text.setHorizontalScrubLocked(!enabled)
+        }
+    }
+
     func shouldBeginHorizontalScrub(_ pan: UIPanGestureRecognizer) -> Bool {
         let isSingleFinger = pan === horizontalScrubPanGesture
         let isTwoFinger = pan === twoFingerHorizontalScrubPanGesture
@@ -87,8 +119,13 @@ extension ReaderViewController {
             return false
         }
 
+        let mode = horizontalScrubMode
+        if mode != .highThreshold && isReaderActivelyScrolling {
+            return false
+        }
+
         let location = pan.location(in: view)
-        // Leave the left edge free for navigation back swipe, and don't steal touches on the bottom bar itself.
+        // Leave edges free for back-swipe and avoid stealing touches on the bottom bar itself.
         guard location.x > 24, location.x < view.bounds.width - 12 else {
             return false
         }
@@ -96,20 +133,35 @@ extension ReaderViewController {
             return false
         }
 
+        if isSingleFinger && mode == .lowerHalf {
+            let height = view.bounds.height
+            guard location.y >= height * 0.5 && location.y <= height * 0.90 else {
+                return false
+            }
+        }
+
         let velocity = pan.velocity(in: view)
-        return abs(velocity.x) > abs(velocity.y) * 1.4 && abs(velocity.x) > 30
+        let translation = pan.translation(in: view)
+        if isSingleFinger {
+            return abs(velocity.x) > abs(velocity.y) * 2.2
+                && abs(velocity.x) > 140
+                && abs(translation.y) <= 10
+        } else {
+            return abs(velocity.x) > abs(velocity.y) * 1.6 && abs(velocity.x) > 60
+        }
     }
 
     func shouldHorizontalScrubBeRequiredToFail(
         by otherGestureRecognizer: UIGestureRecognizer,
         gestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        let isSingle = gestureRecognizer === horizontalScrubPanGesture && supportsSingleFingerHorizontalScrub
-        let isTwo = gestureRecognizer === twoFingerHorizontalScrubPanGesture
+        // Never block single-finger vertical scrolling upfront; horizontal scrub self-cancels
+        // or locks scroll only after crossing the horizontal displacement threshold.
+        let isTwoFinger = gestureRecognizer === twoFingerHorizontalScrubPanGesture
             && supportsTwoFingerHorizontalScrub
             && otherGestureRecognizer.numberOfTouches >= 2
         guard
-            isSingle || isTwo,
+            isTwoFinger,
             otherGestureRecognizer !== horizontalScrubPanGesture,
             otherGestureRecognizer !== twoFingerHorizontalScrubPanGesture,
             otherGestureRecognizer is UIPanGestureRecognizer
@@ -126,41 +178,64 @@ extension ReaderViewController {
         return false
     }
 
+    func shouldHorizontalScrubRecognizeSimultaneously(
+        _ gestureRecognizer: UIGestureRecognizer,
+        with otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard
+            gestureRecognizer === horizontalScrubPanGesture,
+            supportsSingleFingerHorizontalScrub,
+            otherGestureRecognizer is UIPanGestureRecognizer,
+            let otherView = otherGestureRecognizer.view,
+            otherView is UIScrollView
+        else {
+            return false
+        }
+        let typeName = String(describing: type(of: otherGestureRecognizer))
+        if typeName.contains("ParallaxTransition") || typeName.contains("ContentSwipeDismiss") {
+            return false
+        }
+        return true
+    }
+
     @objc private func handleHorizontalScrub(_ gesture: UIPanGestureRecognizer) {
         guard let totalPages = toolbarView.totalPages, totalPages > 1 else { return }
 
         switch gesture.state {
             case .began:
-                cancelHorizontalScrubAutoHide()
-                horizontalScrubState.isActive = true
-                horizontalScrubState.startValue = toolbarView.sliderView.currentValue
-
-                if let webtoon = reader as? ReaderWebtoonViewController {
-                    webtoon.pauseAutoScroll()
+                let translation = gesture.translation(in: view)
+                if gesture === horizontalScrubPanGesture && abs(translation.x) < 20 {
+                    horizontalScrubState.isPendingActivation = true
+                    horizontalScrubState.isActive = false
+                    return
                 }
-
-                // Reveal the bottom progress bar if bars were hidden so the user sees live linkage.
-                if bottomBar.isHidden || bottomBar.alpha < 0.05 {
-                    horizontalScrubState.revealedBottomBarForScrub = true
-                    bottomBar.isHidden = false
-                    sliderExtensionView.isHidden = false
-                    UIView.animate(withDuration: 0.16, delay: 0, options: .beginFromCurrentState) {
-                        self.bottomBar.alpha = 1
-                        self.sliderExtensionView.alpha = 1
-                    }
-                } else {
-                    horizontalScrubState.revealedBottomBarForScrub = false
-                }
-
-                updateScrubHud(totalPages: totalPages, progress: horizontalScrubState.startValue)
-                scrubHudView.isHidden = false
-                UIView.animate(withDuration: 0.14, delay: 0, options: .beginFromCurrentState) {
-                    self.scrubHudView.alpha = 1
-                }
+                activateHorizontalScrub(
+                    anchorTranslationX: translation.x,
+                    totalPages: totalPages
+                )
 
             case .changed:
+                let translation = gesture.translation(in: view)
+                if horizontalScrubState.isPendingActivation {
+                    if abs(translation.y) > 14 && abs(translation.y) * 1.8 >= abs(translation.x) {
+                        horizontalScrubState.isPendingActivation = false
+                        gesture.isEnabled = false
+                        gesture.isEnabled = true
+                        return
+                    }
+                    if abs(translation.x) >= 20 && abs(translation.x) > abs(translation.y) * 2.2 {
+                        horizontalScrubState.isPendingActivation = false
+                        activateHorizontalScrub(
+                            anchorTranslationX: translation.x,
+                            totalPages: totalPages
+                        )
+                    } else {
+                        return
+                    }
+                }
+
                 guard horizontalScrubState.isActive else { return }
-                let translationX = gesture.translation(in: view).x
+                let translationX = translation.x - horizontalScrubState.anchorTranslationX
                 let span = max(view.bounds.width * 0.9, 280)
                 let rawDelta = translationX / span
                 let signedDelta = toolbarView.sliderView.direction == .backward ? -rawDelta : rawDelta
@@ -171,6 +246,9 @@ extension ReaderViewController {
                 updateScrubHud(totalPages: totalPages, progress: nextValue)
 
             case .ended, .cancelled, .failed:
+                horizontalScrubState.isPendingActivation = false
+                setVerticalScrollEnabled(true)
+
                 guard horizontalScrubState.isActive else { return }
                 horizontalScrubState.isActive = false
 
@@ -201,6 +279,38 @@ extension ReaderViewController {
 
             default:
                 break
+        }
+    }
+
+    private func activateHorizontalScrub(anchorTranslationX: CGFloat, totalPages: Int) {
+        cancelHorizontalScrubAutoHide()
+        setVerticalScrollEnabled(false)
+
+        horizontalScrubState.isActive = true
+        horizontalScrubState.anchorTranslationX = anchorTranslationX
+        horizontalScrubState.startValue = toolbarView.sliderView.currentValue
+
+        if let webtoon = reader as? ReaderWebtoonViewController {
+            webtoon.pauseAutoScroll()
+        }
+
+        // Reveal the bottom progress bar if bars were hidden so the user sees live linkage.
+        if bottomBar.isHidden || bottomBar.alpha < 0.05 {
+            horizontalScrubState.revealedBottomBarForScrub = true
+            bottomBar.isHidden = false
+            sliderExtensionView.isHidden = false
+            UIView.animate(withDuration: 0.16, delay: 0, options: .beginFromCurrentState) {
+                self.bottomBar.alpha = 1
+                self.sliderExtensionView.alpha = 1
+            }
+        } else {
+            horizontalScrubState.revealedBottomBarForScrub = false
+        }
+
+        updateScrubHud(totalPages: totalPages, progress: horizontalScrubState.startValue)
+        scrubHudView.isHidden = false
+        UIView.animate(withDuration: 0.14, delay: 0, options: .beginFromCurrentState) {
+            self.scrubHudView.alpha = 1
         }
     }
 

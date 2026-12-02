@@ -127,6 +127,8 @@ class ReaderViewController: BaseObservingViewController {
     var twoFingerHorizontalScrubPanGesture: UIPanGestureRecognizer?
     var horizontalScrubState = HorizontalScrubState()
 
+    lazy var readerQuickModeButton = makeReaderQuickModeButton()
+
     private var squeezeTimer: Timer?
     private var longSqueezeTimer: Timer?
     private var squeezeStartTime: Date?
@@ -285,7 +287,9 @@ class ReaderViewController: BaseObservingViewController {
         textSizeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
         textSizeButton.sizeToFit()
         textSizeButton.addTarget(self, action: #selector(openReaderSettings), for: .touchUpInside)
+        configureReaderQuickModeMenu()
         navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(customView: makeTopBarPillButton(readerQuickModeButton, width: 36)),
             UIBarButtonItem(customView: makeTopBarPillButton(moreButton, width: 36)),
             UIBarButtonItem(customView: makeTopBarPillButton(textSizeButton, width: textSizeButton.bounds.width))
         ]
@@ -526,6 +530,9 @@ class ReaderViewController: BaseObservingViewController {
             guard let self else { return }
             let visible = self.reader is ReaderWebtoonViewController && UserDefaults.standard.bool(forKey: "Reader.autoScroll")
             self.updateAutoScrollButtonPosition(visible: visible, animated: true)
+        }
+        addObserver(forName: AppSettings.reader.verticalScrollMode.key) { [weak self] _ in
+            self?.handleVerticalScrollModeDidChange()
         }
     }
 
@@ -889,12 +896,7 @@ extension ReaderViewController {
         }
 
         if !(reader is ReaderTextViewController) {
-            switch readingMode {
-                case .ltr, .rtl, .vertical:
-                    setReader(.paged)
-                case .webtoon, .continuous:
-                    setReader(.scroll)
-            }
+            setReader(readerType(for: readingMode))
         }
     }
 
@@ -1361,12 +1363,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         } else {
             // otherwise, make sure we're not in the text reader
             if reader is ReaderTextViewController || reader is ReaderPagedTextViewController {
-                switch readingMode {
-                    case .ltr, .rtl, .vertical:
-                        setReader(.paged)
-                    case .webtoon, .continuous:
-                        setReader(.scroll)
-                }
+                setReader(readerType(for: readingMode))
                 setChapter(chapter)
                 loadCurrentChapter()
             }
@@ -1874,6 +1871,13 @@ extension ReaderViewController: UIGestureRecognizerDelegate {
         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         shouldHorizontalScrubBeRequiredToFail(by: otherGestureRecognizer, gestureRecognizer: gestureRecognizer)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        shouldHorizontalScrubRecognizeSimultaneously(gestureRecognizer, with: otherGestureRecognizer)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

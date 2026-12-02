@@ -9,7 +9,9 @@ struct ReaderSettings: Sendable {
     var keys: [any SettingsDefault] {
         [
             autoScrollPosition,
-            upscaleQuality
+            upscaleQuality,
+            horizontalScrubMode,
+            verticalScrollMode
         ]
     }
 
@@ -17,4 +19,6 @@ struct ReaderSettings: Sendable {
 
     let autoScrollPosition = SettingsKey<AutoScrollPosition>("Reader.autoScrollPosition", default: .right)
     let upscaleQuality = SettingsKey<UpscaleQuality>("Reader.upscaleQuality", default: .fast)
+    let horizontalScrubMode = SettingsKey<HorizontalScrubMode>("Reader.horizontalScrubMode", default: .scrollLocked)
+    let verticalScrollMode = SettingsKey<VerticalScrollMode>("Reader.verticalScrollMode", default: .standard)
 }

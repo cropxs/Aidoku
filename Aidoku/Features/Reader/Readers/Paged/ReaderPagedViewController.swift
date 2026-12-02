@@ -63,6 +63,7 @@ class ReaderPagedViewController: BaseObservingViewController {
     private var nextPreviewSplitPages: [Page]?
 
     private var isTransitioning = false
+    var isActivelyTransitioning: Bool { isTransitioning }
     private var programmaticMove = false
     private var pendingSpreadRebuild = false
 

@@ -55,6 +55,18 @@ class ReaderTextViewController: BaseViewController {
     /// When true, suppresses hosting controller size invalidation to prevent
     /// layout passes from undoing offset compensation during bar transitions.
     private var isSafeAreaTransitioning = false
+    private var dragStartContentOffsetY: CGFloat = 0
+    private var verticalScrollMode: ReaderSettings.VerticalScrollMode {
+        AppSettings.reader.verticalScrollMode.get()
+    }
+
+    var isActivelyScrolling: Bool {
+        scrollView.isDragging || scrollView.isDecelerating
+    }
+
+    func setHorizontalScrubLocked(_ locked: Bool) {
+        scrollView.isScrollEnabled = !locked
+    }
 
     // MARK: - Scroll Position Persistence
 
@@ -204,6 +216,11 @@ class ReaderTextViewController: BaseViewController {
                 name: .init(key), object: nil
             )
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(verticalScrollModeChanged),
+            name: .init(AppSettings.reader.verticalScrollMode.key), object: nil
+        )
+        scrollView.decelerationRate = verticalScrollMode.decelerationRate
 
         scrollView.addSubview(contentStackView)
 
@@ -416,6 +433,10 @@ extension ReaderTextViewController {
             showsNextTransition = true
             nextHeightConstraint?.constant = screenHeight
         }
+    }
+
+    @objc private func verticalScrollModeChanged() {
+        scrollView.decelerationRate = verticalScrollMode.decelerationRate
     }
 
     @objc private func textStyleChanged() {
@@ -761,8 +782,9 @@ extension ReaderTextViewController: ReaderReaderDelegate {
             return
         }
 
-        let target = max(0, scrollView.contentOffset.y - scrollView.bounds.height * 2 / 3)
-        scrollView.setContentOffset(.init(x: 0, y: target), animated: animated)
+        let target = max(0, scrollView.contentOffset.y - scrollView.bounds.height * verticalScrollMode.tapStepMultiplier)
+        let effectiveAnimated = verticalScrollMode.tapAnimated(defaultAnimateSetting: animated)
+        scrollView.setContentOffset(.init(x: 0, y: target), animated: effectiveAnimated)
     }
 
     func moveRight() {
@@ -786,8 +808,9 @@ extension ReaderTextViewController: ReaderReaderDelegate {
             }
         }
 
-        let target = min(maxOffset, scrollView.contentOffset.y + scrollView.bounds.height * 2 / 3)
-        scrollView.setContentOffset(.init(x: 0, y: target), animated: animated)
+        let target = min(maxOffset, scrollView.contentOffset.y + scrollView.bounds.height * verticalScrollMode.tapStepMultiplier)
+        let effectiveAnimated = verticalScrollMode.tapAnimated(defaultAnimateSetting: animated)
+        scrollView.setContentOffset(.init(x: 0, y: target), animated: effectiveAnimated)
     }
 
     func sliderMoved(value: CGFloat) {
@@ -860,6 +883,25 @@ extension ReaderTextViewController: UIScrollViewDelegate {
         } else {
             delegate?.setCurrentPage(currentPage, position: Double(progress))
         }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dragStartContentOffsetY = scrollView.contentOffset.y
+    }
+
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard !isSliding else { return }
+        verticalScrollMode.adjustTargetContentOffset(
+            targetContentOffset,
+            in: scrollView,
+            velocity: velocity,
+            dragStartY: dragStartContentOffsetY,
+            viewportHeight: scrollView.bounds.height
+        )
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
