@@ -682,7 +682,7 @@ extension MangaManager {
             for manga in filteredManga {
                 guard !Task.isCancelled else { return results }
 
-                let hasExistingCover = !(manga.coverUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let hasExistingCover = !(manga.coverUrl?.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 let needsCoverDetails = updateMetadata || !hasExistingCover
                 guard
                     let newManga = await self.fetchMangaUpdateForLibraryRefresh(
@@ -738,10 +738,10 @@ extension MangaManager {
                     mangaItem.title = existingTitle
                 }
             }
-            if let existingCover, !existingCover.isEmpty {
+            if let existingCover, !existingCover.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 mangaItem.coverUrl = existingCover
-            } else if let fetchedCover = newInfo.cover, !fetchedCover.isEmpty {
-                mangaItem.coverUrl = fetchedCover
+            } else if let fetchedCover = newInfo.cover, !fetchedCover.isEmpty, let fetchedUrl = URL(string: fetchedCover) {
+                mangaItem.coverUrl = fetchedUrl
             }
         }
 
