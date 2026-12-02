@@ -638,6 +638,11 @@ extension MangaView {
                 let viewController = SwiftUINavigationViewController(rootView: migrateView)
                 path.present(viewController)
             },
+            toggleCoverLock: {
+                Task {
+                    await viewModel.toggleCoverLock()
+                }
+            },
             showShareSheet: showShareSheet(item:),
             removeDownloads: {
                 showRemoveAllConfirm = true
@@ -665,7 +670,22 @@ extension MangaView {
 extension MangaView {
     @ToolbarContentBuilder
     var toolbarContentBase: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if editMode == .inactive, !viewModel.manga.isLocal() {
+                Button {
+                    Task {
+                        await viewModel.refresh()
+                    }
+                } label: {
+                    if viewModel.isRefreshing {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .disabled(viewModel.isRefreshing)
+                .accessibilityLabel(NSLocalizedString("REFRESH_DETAILS"))
+            }
             rightNavbarButton
         }
 
@@ -928,10 +948,12 @@ private struct ChapterCellView<T: View>: View, Equatable {
 
 private struct RightNavbarButton: View, Equatable {
     private let bookmarked: Bool
+    private let isCoverLocked: Bool
     private let hasCategories: Bool
     private let url: URL?
     private let hasDownloads: Bool
     private let canDownload: Bool
+    private let canRefresh: Bool
     private let isEditing: Bool
     private let refresh: () async -> Void
 
@@ -941,6 +963,7 @@ private struct RightNavbarButton: View, Equatable {
     let downloadUnread: (Int?) -> Void
     let editCategories: () -> Void
     let migrate: () -> Void
+    let toggleCoverLock: () -> Void
     let showShareSheet: (URL) -> Void
     let removeDownloads: () -> Void
 
@@ -955,18 +978,21 @@ private struct RightNavbarButton: View, Equatable {
         downloadUnread: @escaping (Int?) -> Void,
         editCategories: @escaping () -> Void,
         migrate: @escaping () -> Void,
+        toggleCoverLock: @escaping () -> Void,
         showShareSheet: @escaping (URL) -> Void,
         removeDownloads: @escaping () -> Void,
         editMode: Binding<EditMode>
     ) {
         self.bookmarked = viewModel.bookmarked
+        self.isCoverLocked = viewModel.isCoverLocked
         self.hasCategories = viewModel.hasCategories
         self.url = viewModel.manga.url
         self.hasDownloads = viewModel.downloadStatus.contains(where: { $0.value == .finished || $0.value == .failed })
         self.canDownload = viewModel.source != nil
             && !viewModel.manga.isLocal()
             && !(viewModel.manga.chapters?.isEmpty ?? true)
-        self.refresh = refreshController.refresh
+        self.canRefresh = !viewModel.manga.isLocal()
+        self.refresh = { await viewModel.refresh() }
 
         self.markAllRead = markAllRead
         self.markAllUnread = markAllUnread
@@ -974,6 +1000,7 @@ private struct RightNavbarButton: View, Equatable {
         self.downloadUnread = downloadUnread
         self.editCategories = editCategories
         self.migrate = migrate
+        self.toggleCoverLock = toggleCoverLock
         self.showShareSheet = showShareSheet
         self.removeDownloads = removeDownloads
 
@@ -1043,18 +1070,26 @@ private struct RightNavbarButton: View, Equatable {
                             }
                         }
                         Button {
+                            toggleCoverLock()
+                        } label: {
+                            Label(
+                                isCoverLocked ? NSLocalizedString("UNLOCK_COVER") : NSLocalizedString("LOCK_COVER"),
+                                systemImage: isCoverLocked ? "lock.open" : "lock"
+                            )
+                        }
+                        Button {
                             migrate()
                         } label: {
                             Label(NSLocalizedString("MIGRATE"), systemImage: "arrow.left.arrow.right")
                         }
-                        if #available(iOS 18.0, *) { // only for system versions supporting swipe down to dismiss
-                            Button {
-                                Task {
-                                    await refresh()
-                                }
-                            } label: {
-                                Label(NSLocalizedString("REFRESH_DETAILS"), systemImage: "arrow.clockwise")
+                    }
+                    if canRefresh {
+                        Button {
+                            Task {
+                                await refresh()
                             }
+                        } label: {
+                            Label(NSLocalizedString("REFRESH_DETAILS"), systemImage: "arrow.clockwise")
                         }
                     }
                 }
@@ -1086,10 +1121,12 @@ private struct RightNavbarButton: View, Equatable {
 
     static nonisolated func == (lhs: RightNavbarButton, rhs: RightNavbarButton) -> Bool {
         lhs.bookmarked == rhs.bookmarked
+            && lhs.isCoverLocked == rhs.isCoverLocked
             && lhs.hasCategories == rhs.hasCategories
             && lhs.url == rhs.url
             && lhs.hasDownloads == rhs.hasDownloads
             && lhs.canDownload == rhs.canDownload
+            && lhs.canRefresh == rhs.canRefresh
             && lhs.isEditing == rhs.isEditing
     }
 }

@@ -656,17 +656,31 @@ extension MangaManager {
         let allLoadedSourceKeys = await Set(SourceManager.shared.getLoadedSources().map { $0.key })
 
         // filter items that we should skip
-        let filteredManga = await CoreDataManager.shared.container.performBackgroundTask { context in
-            allManga.filter { manga in
-                !self.shouldSkip(
-                    manga: manga,
-                    options: skipOptions,
-                    excludedCategories: excludedCategories,
-                    loadedSourceKeys: allLoadedSourceKeys,
-                    context: context
-                )
+        let (filteredManga, coverOnlyManga): ([Manga], [Manga]) =
+            await CoreDataManager.shared.container.performBackgroundTask { context in
+                var regular: [Manga] = []
+                var missingCoverOnly: [Manga] = []
+                for manga in allManga {
+                    let skipped = self.shouldSkip(
+                        manga: manga,
+                        options: skipOptions,
+                        excludedCategories: excludedCategories,
+                        loadedSourceKeys: allLoadedSourceKeys,
+                        context: context
+                    )
+                    if !skipped {
+                        regular.append(manga)
+                    } else if
+                        manga.updateStrategy != .never,
+                        allLoadedSourceKeys.contains(manga.sourceId),
+                        (manga.coverUrl?.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+                        !CoreDataManager.shared.hasEditedKey(mangaId: manga.identifier, key: .cover, context: context)
+                    {
+                        missingCoverOnly.append(manga)
+                    }
+                }
+                return (regular, missingCoverOnly)
             }
-        }
 
         let total = filteredManga.count
         var completed = 0
@@ -745,7 +759,162 @@ extension MangaManager {
             }
         }
 
+        if !coverOnlyManga.isEmpty {
+            var filledAnyCover = false
+            for manga in coverOnlyManga {
+                guard !Task.isCancelled else { break }
+                if let fetchedCover = await fetchMissingCoverWithFallback(manga: manga.toNew()) {
+                    if await CoreDataManager.shared.updateMissingCover(
+                        mangaId: manga.identifier,
+                        coverUrl: fetchedCover
+                    ) {
+                        filledAnyCover = true
+                    }
+                }
+            }
+            if filledAnyCover {
+                _ = await LibraryIndexStore.shared.rebuildFromCoreData()
+            }
+        }
+
         AppSettings.library.lastUpdated.set(Date.now)
+    }
+
+    struct MissingCoverFillResult: Sendable {
+        let checkedCount: Int
+        let updatedCount: Int
+    }
+
+    /// Scans all library manga missing a cover (ignoring skip filters and respecting locked covers) and tries to backfill them.
+    func fillMissingLibraryCovers() async -> MissingCoverFillResult {
+        _ = await UserAgentProvider.shared.getUserAgent()
+        await SourceManager.shared.waitForSourcesLoad()
+        let loadedSourceKeys = await Set(SourceManager.shared.getLoadedSources().map(\.key))
+
+        let candidates: [AidokuRunner.Manga] = await CoreDataManager.shared.container.performBackgroundTask { context in
+            CoreDataManager.shared.getLibraryManga(context: context).compactMap { lib in
+                guard let mangaObj = lib.manga else { return nil }
+                let existingCover = mangaObj.cover?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard existingCover.isEmpty else { return nil }
+                let editedKeys = EditedKeys(rawValue: mangaObj.editedKeys)
+                guard !editedKeys.contains(.cover) else { return nil }
+                guard loadedSourceKeys.contains(mangaObj.sourceId) else { return nil }
+                return mangaObj.toNewManga()
+            }
+        }
+
+        guard !candidates.isEmpty else {
+            return .init(checkedCount: 0, updatedCount: 0)
+        }
+
+        var updatedCount = 0
+        let maxConcurrent = 4
+        await withTaskGroup(of: Bool.self) { group in
+            var nextIndex = 0
+            for _ in 0..<min(candidates.count, maxConcurrent) {
+                let item = candidates[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    guard let cover = await self.fetchMissingCoverWithFallback(manga: item) else {
+                        return false
+                    }
+                    return await CoreDataManager.shared.updateMissingCover(
+                        mangaId: item.identifier,
+                        coverUrl: cover
+                    )
+                }
+            }
+
+            while let updated = await group.next() {
+                if updated {
+                    updatedCount += 1
+                }
+                if nextIndex < candidates.count, !Task.isCancelled {
+                    let item = candidates[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        guard let cover = await self.fetchMissingCoverWithFallback(manga: item) else {
+                            return false
+                        }
+                        return await CoreDataManager.shared.updateMissingCover(
+                            mangaId: item.identifier,
+                            coverUrl: cover
+                        )
+                    }
+                }
+            }
+        }
+
+        if updatedCount > 0 {
+            _ = await LibraryIndexStore.shared.rebuildFromCoreData()
+            await MainActor.run {
+                NotificationCenter.default.post(name: .updateLibrary, object: nil)
+                GitHubSyncManager.shared.scheduleSync()
+            }
+        }
+
+        return .init(checkedCount: candidates.count, updatedCount: updatedCount)
+    }
+
+    private func fetchMissingCoverWithFallback(manga: AidokuRunner.Manga) async -> String? {
+        guard let source = await SourceManager.shared.source(for: manga.sourceKey) else {
+            return nil
+        }
+
+        if let updated = try? await source.getMangaUpdate(
+            manga: manga,
+            needsDetails: true,
+            needsChapters: false
+        ), let cover = Self.nonEmptyCover(updated.cover) {
+            return cover
+        }
+
+        for _ in 0..<3 {
+            guard !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { break }
+            if let retry = try? await source.getMangaUpdate(
+                manga: manga,
+                needsDetails: true,
+                needsChapters: false
+            ), let cover = Self.nonEmptyCover(retry.cover) {
+                return cover
+            }
+        }
+
+        return await fetchCoverFromSearch(manga: manga, source: source)
+    }
+
+    private func fetchCoverFromSearch(
+        manga: AidokuRunner.Manga,
+        source: AidokuRunner.Source
+    ) async -> String? {
+        let query = manga.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            !query.isEmpty,
+            let page = try? await source.getSearchMangaList(query: query, page: 1, filters: [])
+        else {
+            return nil
+        }
+        if let exactKeyMatch = page.entries.first(where: {
+            $0.key == manga.key && Self.nonEmptyCover($0.cover) != nil
+        }) {
+            return Self.nonEmptyCover(exactKeyMatch.cover)
+        }
+        let targetTitle = LibraryIndexStore.normalizeTitle(manga.title)
+        if let titleMatch = page.entries.first(where: {
+            LibraryIndexStore.normalizeTitle($0.title) == targetTitle && Self.nonEmptyCover($0.cover) != nil
+        }) {
+            return Self.nonEmptyCover(titleMatch.cover)
+        }
+        return nil
+    }
+
+    private nonisolated static func nonEmptyCover(_ cover: String?) -> String? {
+        guard let trimmed = cover?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private func fetchMangaUpdateForLibraryRefresh(
@@ -768,7 +937,7 @@ extension MangaManager {
         }
 
         func hasCover(_ value: AidokuRunner.Manga?) -> Bool {
-            !(value?.cover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            Self.nonEmptyCover(value?.cover) != nil
         }
 
         if hasCover(bestResult) {
@@ -803,6 +972,16 @@ extension MangaManager {
 
             if hasCover(bestResult) {
                 break
+            }
+        }
+
+        if !hasCover(bestResult), let fallbackCover = await fetchCoverFromSearch(manga: manga.toNew(), source: source) {
+            if bestResult == nil {
+                var skeleton = manga.toNew()
+                skeleton.cover = fallbackCover
+                bestResult = skeleton
+            } else {
+                bestResult?.cover = fallbackCover
             }
         }
 
@@ -896,11 +1075,12 @@ extension MangaManager {
         let existingTags = mangaObject.tags
         let existingCover = mangaObject.cover
         let existingUrl = mangaObject.url
+        let isCoverLocked = EditedKeys(rawValue: mangaObject.editedKeys).contains(.cover)
 
         mangaObject.load(from: newManga)
 
-        // Never replace an existing cover during refresh
-        if let existingCover, !existingCover.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Never replace a locked or existing non-empty cover during background refresh
+        if isCoverLocked || !(existingCover?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
             mangaObject.cover = existingCover
         }
         if mangaObject.title.isEmpty, !existingTitle.isEmpty {

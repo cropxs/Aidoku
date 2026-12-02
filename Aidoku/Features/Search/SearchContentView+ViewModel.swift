@@ -27,9 +27,12 @@ extension SearchContentView {
 
         @Published var results: [SearchResult] = []
         @Published var history: [String] = []
+        @Published var pinnedSourceKeys: [String] = []
         @Published var isLoading: Bool = false
 
         static let maxHistoryEntries = 20
+        static let pinnedSourcesDefaultsKey = "Search.pinnedSourceIds"
+        private static let perSourceTimeoutNs: UInt64 = 8_000_000_000
 
         private var searchQuery: String = ""
         private var searchTask: Task<Void, Never>?
@@ -40,6 +43,26 @@ extension SearchContentView {
 
         init() {
             history = UserDefaults.standard.stringArray(forKey: "Search.history") ?? []
+            pinnedSourceKeys = UserDefaults.standard.stringArray(forKey: Self.pinnedSourcesDefaultsKey) ?? []
+        }
+
+        func isSourcePinned(_ sourceKey: String) -> Bool {
+            pinnedSourceKeys.contains(sourceKey)
+        }
+
+        func togglePinSource(_ sourceKey: String) {
+            var updated = pinnedSourceKeys
+            if let index = updated.firstIndex(of: sourceKey) {
+                updated.remove(at: index)
+            } else {
+                updated.append(sourceKey)
+            }
+            pinnedSourceKeys = updated
+            UserDefaults.standard.set(updated, forKey: Self.pinnedSourcesDefaultsKey)
+            GitHubSyncManager.shared.scheduleSync()
+            withAnimation {
+                sortResultsByPinned()
+            }
         }
     }
 }
@@ -132,7 +155,7 @@ extension SearchContentView.ViewModel {
     }
 
     private func filteredSources() -> [AidokuRunner.Source] {
-        sources.filter { source in
+        let filtered = sources.filter { source in
             for filter in filters {
                 switch filter {
                     case .multiselect(let id, let included, let excluded):
@@ -169,6 +192,66 @@ extension SearchContentView.ViewModel {
             }
             return true
         }
+        return sortSourcesByPinned(filtered)
+    }
+
+    private func sortSourcesByPinned(_ list: [AidokuRunner.Source]) -> [AidokuRunner.Source] {
+        let rankByKey = Dictionary(
+            uniqueKeysWithValues: pinnedSourceKeys.enumerated().map { ($0.element, $0.offset) }
+        )
+        return list.enumerated().sorted { lhs, rhs in
+            let lhsRank = rankByKey[lhs.element.key]
+            let rhsRank = rankByKey[rhs.element.key]
+            switch (lhsRank, rhsRank) {
+                case let (.some(lRank), .some(rRank)):
+                    return lRank < rRank
+                case (.some, .none):
+                    return true
+                case (.none, .some):
+                    return false
+                case (.none, .none):
+                    return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    private func sortResultsByPinned() {
+        let rankByKey = Dictionary(
+            uniqueKeysWithValues: pinnedSourceKeys.enumerated().map { ($0.element, $0.offset) }
+        )
+        results = results.enumerated().sorted { lhs, rhs in
+            let lhsRank = rankByKey[lhs.element.source.key]
+            let rhsRank = rankByKey[rhs.element.source.key]
+            switch (lhsRank, rhsRank) {
+                case let (.some(lRank), .some(rRank)):
+                    return lRank < rRank
+                case (.some, .none):
+                    return true
+                case (.none, .some):
+                    return false
+                case (.none, .none):
+                    return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    private static func searchWithTimeout(
+        source: AidokuRunner.Source,
+        query: String,
+        timeoutNs: UInt64
+    ) async -> AidokuRunner.MangaPageResult? {
+        await withTaskGroup(of: AidokuRunner.MangaPageResult?.self) { group in
+            group.addTask {
+                try? await source.getSearchMangaList(query: query, page: 1, filters: [])
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func fetchData(query: String) async {
@@ -183,29 +266,31 @@ extension SearchContentView.ViewModel {
     private func appendFetchedData(query: String, sources: [AidokuRunner.Source]) async {
         // sources freeze if we run too many tasks concurrently, so we limit it
         let maxConcurrentTasks = 3
+        let timeoutNs = Self.perSourceTimeoutNs
 
         await withTaskGroup(of: (AidokuRunner.Source, AidokuRunner.MangaPageResult?).self) { group in
             // add the initial tasks to the group
             for i in 0..<min(sources.count, maxConcurrentTasks) {
                 let source = sources[i]
                 group.addTask {
-                    (source, try? await source.getSearchMangaList(query: query, page: 1, filters: []))
+                    (source, await Self.searchWithTimeout(source: source, query: query, timeoutNs: timeoutNs))
                 }
             }
 
             var index = maxConcurrentTasks
             while let (source, result) = await group.next() {
-                if index < sources.count {
+                if index < sources.count && !Task.isCancelled {
                     // once a task completes, we can start a new one if there are still sources left
                     let source = sources[index]
                     group.addTask {
-                        (source, try? await source.getSearchMangaList(query: query, page: 1, filters: []))
+                        (source, await Self.searchWithTimeout(source: source, query: query, timeoutNs: timeoutNs))
                     }
                     index += 1
                 }
                 if let result {
                     guard !Task.isCancelled else { return }
                     results.append(.init(source: source, result: result))
+                    sortResultsByPinned()
                 }
             }
         }

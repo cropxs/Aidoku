@@ -170,6 +170,36 @@ class LibraryViewModel {
 }
 
 extension LibraryViewModel {
+    static let manualPinnedKeysDefaultsKey = "Library.manualPinnedMangaKeys"
+
+    nonisolated static func manualPinKey(for mangaId: MangaIdentifier) -> String {
+        "\(mangaId.sourceKey)::\(mangaId.mangaKey)"
+    }
+
+    nonisolated static func loadManualPinnedKeys() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: manualPinnedKeysDefaultsKey) ?? [])
+    }
+
+    func isManuallyPinned(_ mangaId: MangaIdentifier) -> Bool {
+        Self.loadManualPinnedKeys().contains(Self.manualPinKey(for: mangaId))
+    }
+
+    func setManuallyPinned(_ pinned: Bool, mangaIds: [MangaIdentifier]) async {
+        var current = UserDefaults.standard.stringArray(forKey: Self.manualPinnedKeysDefaultsKey) ?? []
+        let targetKeys = mangaIds.map { Self.manualPinKey(for: $0) }
+        if pinned {
+            for key in targetKeys.reversed() where !current.contains(key) {
+                current.insert(key, at: 0)
+            }
+        } else {
+            let keySet = Set(targetKeys)
+            current.removeAll { keySet.contains($0) }
+        }
+        UserDefaults.standard.set(current, forKey: Self.manualPinnedKeysDefaultsKey)
+        await loadLibrary()
+        GitHubSyncManager.shared.scheduleSync()
+    }
+
     func isCategoryLocked() -> Bool {
         guard AppSettings.library.lockLibrary.get() else { return false }
         if let currentCategory, !currentCategory.isEmpty {
@@ -350,18 +380,23 @@ extension LibraryViewModel {
                     continue main
                 }
 
-                switch pinType {
-                    case .none:
-                        manga.append(info)
-                    case .unread:
-                        // don't have unread info to sort yet
-                        manga.append(info)
-                    case .updatedChapters:
-                        if libraryObject.lastUpdatedChapters > libraryObject.lastOpened {
-                            pinnedManga.append(info)
-                        } else {
+                let manualPinned = Self.loadManualPinnedKeys().contains(Self.manualPinKey(for: info.id))
+                if manualPinned {
+                    pinnedManga.append(info)
+                } else {
+                    switch pinType {
+                        case .none:
                             manga.append(info)
-                        }
+                        case .unread:
+                            // don't have unread info to sort yet
+                            manga.append(info)
+                        case .updatedChapters:
+                            if libraryObject.lastUpdatedChapters > libraryObject.lastOpened {
+                                pinnedManga.append(info)
+                            } else {
+                                manga.append(info)
+                            }
+                    }
                 }
             }
 
@@ -400,10 +435,11 @@ extension LibraryViewModel {
 
         if pinType == .unread {
             let currentManga = self.manga + self.pinnedManga
+            let manualKeys = Self.loadManualPinnedKeys()
             var pinnedManga: [MangaInfo] = []
             var manga: [MangaInfo] = []
             for item in currentManga {
-                if item.unread > 0 {
+                if item.unread > 0 || manualKeys.contains(Self.manualPinKey(for: item.id)) {
                     pinnedManga.append(item)
                 } else {
                     manga.append(item)
@@ -626,6 +662,13 @@ extension LibraryViewModel {
             default:
                 await loadLibrary()
         }
+
+        let manualKeys = Self.loadManualPinnedKeys()
+        if !manualKeys.isEmpty && !pinnedManga.isEmpty {
+            let manuallyPinned = pinnedManga.filter { manualKeys.contains(Self.manualPinKey(for: $0.id)) }
+            let autoPinned = pinnedManga.filter { !manualKeys.contains(Self.manualPinKey(for: $0.id)) }
+            pinnedManga = manuallyPinned + autoPinned
+        }
     }
 
     func setSort(method: SortMethod, ascending: Bool) async {
@@ -667,7 +710,7 @@ extension LibraryViewModel {
     func search(query: String) async {
         searchQuery = query
 
-        let normalizedQuery = Self.normalizeSearchText(query)
+        let normalizedQuery = query.normalizedSearchText()
         guard !normalizedQuery.isEmpty else {
             var shouldResort = false
             if let storedManga {
@@ -693,7 +736,7 @@ extension LibraryViewModel {
             return
         }
 
-        let compactQuery = Self.compactSearchText(normalizedQuery)
+        let compactQuery = normalizedQuery.compactSearchText()
         pinnedManga = storedPinnedManga.filter {
             Self.matchesSearch($0, normalizedQuery: normalizedQuery, compactQuery: compactQuery)
         }
@@ -702,39 +745,15 @@ extension LibraryViewModel {
         }
     }
 
-    private static func normalizeSearchText(_ text: String) -> String {
-        let simplified = text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text
-        return simplified
-            .precomposedStringWithCompatibilityMapping
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func compactSearchText(_ normalizedText: String) -> String {
-        normalizedText
-            .components(separatedBy: .whitespacesAndNewlines)
-            .joined()
-    }
-
     private static func matchesSearch(
         _ mangaItem: MangaInfo,
         normalizedQuery: String,
         compactQuery: String
     ) -> Bool {
         let candidates = [mangaItem.title, mangaItem.author].compactMap { $0 }
-        for candidate in candidates {
-            let normalized = normalizeSearchText(candidate)
-            if !normalized.isEmpty && (normalized.contains(normalizedQuery) || (normalized.fuzzyMatch(normalizedQuery) ?? false)) {
-                return true
-            }
-            if !compactQuery.isEmpty {
-                let compact = compactSearchText(normalized)
-                if !compact.isEmpty && (compact.contains(compactQuery) || (compact.fuzzyMatch(compactQuery) ?? false)) {
-                    return true
-                }
-            }
+        return candidates.contains {
+            $0.matchesNormalizedSearch(normalizedQuery: normalizedQuery, compactQuery: compactQuery)
         }
-        return false
     }
 
     // returns true if library was reloaded

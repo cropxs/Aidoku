@@ -179,6 +179,19 @@ struct SearchContentView: View {
 
                         Spacer()
 
+                        let isPinned = viewModel.isSourcePinned(source.key)
+                        Button {
+                            viewModel.togglePinSource(source.key)
+                        } label: {
+                            Image(systemName: isPinned ? "pin.fill" : "pin")
+                                .font(.subheadline)
+                                .foregroundColor(isPinned ? .accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            NSLocalizedString(isPinned ? "UNPIN_SOURCE" : "PIN_SOURCE")
+                        )
+
                         Button(NSLocalizedString("VIEW_MORE")) {
                             openResult(searchResult)
                         }

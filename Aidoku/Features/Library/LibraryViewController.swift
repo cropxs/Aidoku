@@ -337,6 +337,14 @@ class LibraryViewController: OldMangaCollectionViewController {
                 await self.viewModel.loadLibrary()
                 self.updateEmptyStack()
                 self.updateDataSource()
+                var snapshot = self.dataSource.snapshot()
+                let visibleItems = self.collectionView.indexPathsForVisibleItems.compactMap {
+                    self.dataSource.itemIdentifier(for: $0)
+                }
+                if !visibleItems.isEmpty {
+                    snapshot.reconfigureItems(visibleItems)
+                    self.dataSource.apply(snapshot, animatingDifferences: false)
+                }
                 self.updateMoreMenu()
                 if #available(iOS 26.0, *) {
                     self.updateFilterMenuState()
@@ -600,12 +608,10 @@ extension LibraryViewController {
                     toolbarItems?.last?.image = nil
                 }
             } else {
-                if !self.viewModel.categories.isEmpty {
-                    if #available(iOS 16.0, *) {
-                        toolbarItems?.last?.isHidden = false
-                    } else {
-                        toolbarItems?.last?.image = UIImage(systemName: "folder.badge.plus")
-                    }
+                if #available(iOS 16.0, *) {
+                    toolbarItems?.last?.isHidden = false
+                } else {
+                    toolbarItems?.last?.image = UIImage(systemName: "folder.badge.plus")
                 }
             }
             // enable items
@@ -775,6 +781,29 @@ extension LibraryViewController {
     private func openDuplicateMangaCleanup() {
         let controller = UIHostingController(rootView: DuplicateMangaCleanupView())
         present(UINavigationController(rootViewController: controller), animated: true)
+    }
+
+    private func fillMissingLibraryCovers() {
+        Task {
+            UIApplication.shared.appDelegate?.showLoadingIndicator()
+            let result = await MangaManager.shared.fillMissingLibraryCovers()
+            await UIApplication.shared.appDelegate?.hideLoadingIndicator()
+
+            let message: String
+            if result.checkedCount == 0 {
+                message = NSLocalizedString("FILL_MISSING_COVERS_NONE")
+            } else {
+                message = String(
+                    format: NSLocalizedString("FILL_MISSING_COVERS_RESULT_FORMAT"),
+                    result.updatedCount,
+                    result.checkedCount
+                )
+            }
+            presentAlert(
+                title: NSLocalizedString("FILL_MISSING_COVERS"),
+                message: message
+            )
+        }
     }
 
     @objc func removeSelectedFromLibrary() {
@@ -1172,6 +1201,13 @@ extension LibraryViewController {
             self.setEditing(true, animated: true)
         }
 
+        let fillCoversAction = UIAction(
+            title: NSLocalizedString("FILL_MISSING_COVERS"),
+            image: UIImage(systemName: "photo.on.rectangle.angled")
+        ) { [weak self] _ in
+            self?.fillMissingLibraryCovers()
+        }
+
         let deduplicateAction = UIAction(
             title: NSLocalizedString("DEDUPLICATE_LIBRARY"),
             image: UIImage(systemName: "doc.on.doc")
@@ -1304,7 +1340,7 @@ extension LibraryViewController {
 
         moreBarButton.menu = UIMenu(
             children: [
-                UIMenu(options: .displayInline, children: [selectAction, deduplicateAction]),
+                UIMenu(options: .displayInline, children: [selectAction, fillCoversAction, deduplicateAction]),
                 UIMenu(options: .displayInline, children: layoutActions),
                 UIMenu(options: .displayInline, children: [sortMenu, filterMenu])
             ]
@@ -1525,6 +1561,35 @@ extension LibraryViewController {
                     self.openInfoView(info: mangaInfo[0], zoom: false)
                 })
             }
+
+            let allManuallyPinned = mangaInfo.allSatisfy { self.viewModel.isManuallyPinned($0.id) }
+            actions.append(UIAction(
+                title: allManuallyPinned ? NSLocalizedString("UNPIN") : NSLocalizedString("PIN"),
+                image: UIImage(systemName: allManuallyPinned ? "pin.slash" : "pin")
+            ) { _ in
+                Task {
+                    await self.viewModel.setManuallyPinned(!allManuallyPinned, mangaIds: mangaInfo.map(\.id))
+                    self.updateDataSource()
+                }
+            })
+
+            let selectedIds = mangaInfo.map(\.id)
+            actions.append(UIDeferredMenuElement.uncached { completion in
+                Task { @MainActor in
+                    let allLocked = await CoreDataManager.shared.isCoverLocked(mangaIds: selectedIds)
+                    let lockAction = UIAction(
+                        title: allLocked ? NSLocalizedString("UNLOCK_COVER") : NSLocalizedString("LOCK_COVER"),
+                        image: UIImage(systemName: allLocked ? "lock.open" : "lock")
+                    ) { _ in
+                        Task {
+                            await CoreDataManager.shared.setCoverLocked(!allLocked, mangaIds: selectedIds)
+                            NotificationCenter.default.post(name: .updateManga, object: selectedIds.first)
+                            GitHubSyncManager.shared.scheduleSync()
+                        }
+                    }
+                    completion([lockAction])
+                }
+            })
 
             if !self.viewModel.categories.isEmpty {
                 actions.append(UIAction(

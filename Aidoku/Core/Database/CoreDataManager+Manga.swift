@@ -132,6 +132,59 @@ extension CoreDataManager {
         return editedKeys.contains(key)
     }
 
+    func isCoverLocked(mangaId: MangaIdentifier) async -> Bool {
+        await container.performBackgroundTask { context in
+            self.hasEditedKey(mangaId: mangaId, key: .cover, context: context)
+        }
+    }
+
+    func isCoverLocked(mangaIds: [MangaIdentifier]) async -> Bool {
+        guard !mangaIds.isEmpty else { return false }
+        return await container.performBackgroundTask { context in
+            mangaIds.allSatisfy { self.hasEditedKey(mangaId: $0, key: .cover, context: context) }
+        }
+    }
+
+    func setCoverLocked(_ locked: Bool, mangaIds: [MangaIdentifier]) async {
+        guard !mangaIds.isEmpty else { return }
+        await container.performBackgroundTask { context in
+            for mangaId in mangaIds {
+                guard let object = self.getManga(mangaId: mangaId, context: context) else { continue }
+                var editedKeys = EditedKeys(rawValue: object.editedKeys)
+                if locked {
+                    editedKeys.insert(.cover)
+                } else {
+                    editedKeys.remove(.cover)
+                }
+                object.editedKeys = editedKeys.rawValue
+            }
+            if context.hasChanges {
+                try? context.save()
+            }
+        }
+    }
+
+    @discardableResult
+    func updateMissingCover(mangaId: MangaIdentifier, coverUrl: String) async -> Bool {
+        let trimmed = coverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return await container.performBackgroundTask { context in
+            guard let object = self.getManga(mangaId: mangaId, context: context) else { return false }
+            let editedKeys = EditedKeys(rawValue: object.editedKeys)
+            guard !editedKeys.contains(.cover) else { return false }
+            let existing = object.cover?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard existing.isEmpty else { return false }
+            object.cover = trimmed
+            do {
+                try context.save()
+                return true
+            } catch {
+                LogManager.logger.error("CoreDataManager.updateMissingCover: \(error.localizedDescription)")
+                return false
+            }
+        }
+    }
+
     // set the override flag to force update for already edited keys
     @discardableResult
     func updateMangaDetails(manga: Manga, override: Bool = false) async -> Manga? {

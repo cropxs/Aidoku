@@ -338,4 +338,180 @@ extension CoreDataManager {
 
         return nil
     }
+
+    /// Merge reading progress from `sourceMangaId` into `targetMangaId`, preserving higher chapter progress.
+    @discardableResult
+    func mergeReadingProgress(
+        from sourceMangaId: MangaIdentifier,
+        to targetMangaId: MangaIdentifier
+    ) async -> Int {
+        guard sourceMangaId != targetMangaId else { return 0 }
+        return await container.performBackgroundTask { context in
+            let sourceHistories = self.getHistoryForManga(mangaId: sourceMangaId, context: context)
+            let sourceLibrary = self.getLibraryManga(mangaId: sourceMangaId, context: context)
+            guard !sourceHistories.isEmpty || sourceLibrary?.lastRead != nil else { return 0 }
+
+            let sourceChapters = Dictionary(
+                grouping: self.getChapters(mangaId: sourceMangaId, context: context),
+                by: \.id
+            ).compactMapValues(\.first)
+            let targetChapters = self.getChapters(mangaId: targetMangaId, context: context)
+            guard !targetChapters.isEmpty else { return 0 }
+
+            var highestCompletedChapter: Float?
+            var highestCompletedVolume: Float?
+            var highestPartialChapter: (chapter: Float, history: HistoryObject)?
+            var latestSourceDate: Date?
+            var sourceByChapterId: [String: HistoryObject] = [:]
+
+            for history in sourceHistories {
+                sourceByChapterId[history.chapterId] = history
+                if let date = history.dateRead, date > (latestSourceDate ?? .distantPast) {
+                    latestSourceDate = date
+                }
+                let chapterObj = history.chapter ?? sourceChapters[history.chapterId]
+                let chapterNum = chapterObj?.chapter?.floatValue
+                let volumeNum = chapterObj?.volume?.floatValue
+                if history.completed {
+                    if let chapterNum {
+                        highestCompletedChapter = max(highestCompletedChapter ?? -.greatestFiniteMagnitude, chapterNum)
+                    } else if let volumeNum {
+                        highestCompletedVolume = max(highestCompletedVolume ?? -.greatestFiniteMagnitude, volumeNum)
+                    }
+                } else if history.progress > 0, let chapterNum {
+                    let currentBest = highestPartialChapter?.chapter ?? -.greatestFiniteMagnitude
+                    if chapterNum > currentBest {
+                        highestPartialChapter = (chapterNum, history)
+                    }
+                }
+            }
+
+            var updatedCount = 0
+            for targetChapter in targetChapters {
+                let targetChapterId = ChapterIdentifier(
+                    sourceKey: targetMangaId.sourceKey,
+                    mangaKey: targetMangaId.mangaKey,
+                    chapterKey: targetChapter.id
+                )
+                let existing = self.getHistory(chapterId: targetChapterId, context: context)
+                let targetChapNum = targetChapter.chapter?.floatValue
+                let targetVolNum = targetChapter.volume?.floatValue
+
+                if let directSource = sourceByChapterId[targetChapter.id] {
+                    if self.applyMergedHistory(
+                        source: directSource,
+                        targetChapter: targetChapter,
+                        targetChapterId: targetChapterId,
+                        existing: existing,
+                        context: context
+                    ) {
+                        updatedCount += 1
+                    }
+                    continue
+                }
+
+                if let highestCompletedChapter, let targetChapNum, targetChapNum <= highestCompletedChapter {
+                    if self.markMergedChapterCompleted(
+                        targetChapter: targetChapter,
+                        targetChapterId: targetChapterId,
+                        existing: existing,
+                        fallbackDate: latestSourceDate,
+                        context: context
+                    ) {
+                        updatedCount += 1
+                    }
+                } else if
+                    let highestCompletedVolume,
+                    targetChapNum == nil,
+                    let targetVolNum,
+                    targetVolNum <= highestCompletedVolume
+                {
+                    if self.markMergedChapterCompleted(
+                        targetChapter: targetChapter,
+                        targetChapterId: targetChapterId,
+                        existing: existing,
+                        fallbackDate: latestSourceDate,
+                        context: context
+                    ) {
+                        updatedCount += 1
+                    }
+                } else if
+                    let partial = highestPartialChapter,
+                    let targetChapNum,
+                    abs(targetChapNum - partial.chapter) < 0.001,
+                    self.applyMergedHistory(
+                        source: partial.history,
+                        targetChapter: targetChapter,
+                        targetChapterId: targetChapterId,
+                        existing: existing,
+                        context: context
+                    )
+                {
+                    updatedCount += 1
+                }
+            }
+
+            if let targetLibrary = self.getLibraryManga(mangaId: targetMangaId, context: context) {
+                let candidateDate = [sourceLibrary?.lastRead, latestSourceDate].compactMap { $0 }.max()
+                if let candidateDate, candidateDate > (targetLibrary.lastRead ?? .distantPast) {
+                    targetLibrary.lastRead = candidateDate
+                }
+            }
+
+            if context.hasChanges {
+                try? context.save()
+            }
+            return updatedCount
+        }
+    }
+
+    private func applyMergedHistory(
+        source: HistoryObject,
+        targetChapter: ChapterObject,
+        targetChapterId: ChapterIdentifier,
+        existing: HistoryObject?,
+        context: NSManagedObjectContext
+    ) -> Bool {
+        let shouldComplete = source.completed && !(existing?.completed ?? false)
+        let hasHigherProgress = !(existing?.completed ?? false) && source.progress > (existing?.progress ?? 0)
+        guard shouldComplete || hasHigherProgress else { return false }
+
+        let historyObj = existing ?? getOrCreateHistory(chapterId: targetChapterId, context: context)
+        historyObj.chapter = targetChapter
+        if shouldComplete {
+            historyObj.completed = true
+        }
+        historyObj.progress = max(historyObj.progress, source.progress)
+        if source.total > 0 {
+            historyObj.total = max(historyObj.total, source.total)
+        }
+        if let scroll = source.scrollPosition {
+            historyObj.scrollPosition = scroll
+        }
+        if let srcDate = source.dateRead, srcDate > (historyObj.dateRead ?? .distantPast) {
+            historyObj.dateRead = srcDate
+        } else if historyObj.dateRead == nil {
+            historyObj.dateRead = Date()
+        }
+        return true
+    }
+
+    private func markMergedChapterCompleted(
+        targetChapter: ChapterObject,
+        targetChapterId: ChapterIdentifier,
+        existing: HistoryObject?,
+        fallbackDate: Date?,
+        context: NSManagedObjectContext
+    ) -> Bool {
+        guard !(existing?.completed ?? false) else { return false }
+        let historyObj = existing ?? getOrCreateHistory(chapterId: targetChapterId, context: context)
+        historyObj.chapter = targetChapter
+        historyObj.completed = true
+        if let fallbackDate, fallbackDate > (historyObj.dateRead ?? .distantPast) {
+            historyObj.dateRead = fallbackDate
+        } else if historyObj.dateRead == nil {
+            historyObj.dateRead = Date()
+        }
+        return true
+    }
 }

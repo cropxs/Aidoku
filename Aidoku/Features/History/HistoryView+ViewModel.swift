@@ -494,17 +494,22 @@ extension HistoryView.ViewModel {
 
         var counts: [MangaIdentifier: Int] = [:]  // keyed by manga key
 
+        let normalizedQuery = searchQuery.normalizedSearchText()
+        let compactQuery = normalizedQuery.compactSearchText()
+
         for entry in entries {
             let mangaId = entry.chapterId.mangaIdentifier
             if let existingCount = counts[mangaId] {
                 counts[mangaId] = existingCount + 1
                 continue
             }
-            if !searchQuery.isEmpty {
-                let query = searchQuery.lowercased()
+            if !normalizedQuery.isEmpty {
                 let manga = mangaCache[mangaId]
-                if let manga, manga.title.lowercased().contains(query) {
-                    newEntries.append(entry)
+                if let manga {
+                    let candidates = [manga.title] + (manga.authors ?? [])
+                    if candidates.contains(where: { $0.matchesNormalizedSearch(normalizedQuery: normalizedQuery, compactQuery: compactQuery) }) {
+                        newEntries.append(entry)
+                    }
                 }
             } else {
                 newEntries.append(entry)

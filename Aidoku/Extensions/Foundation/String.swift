@@ -54,6 +54,32 @@ extension String {
         }
         return false
     }
+
+    func normalizedSearchText() -> String {
+        let simplified = applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? self
+        return simplified
+            .precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func compactSearchText() -> String {
+        components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
+    func matchesNormalizedSearch(normalizedQuery: String, compactQuery: String) -> Bool {
+        let normalized = normalizedSearchText()
+        if !normalized.isEmpty && (normalized.contains(normalizedQuery) || (normalized.fuzzyMatch(normalizedQuery) ?? false)) {
+            return true
+        }
+        if !compactQuery.isEmpty {
+            let compact = normalized.compactSearchText()
+            if !compact.isEmpty && (compact.contains(compactQuery) || (compact.fuzzyMatch(compactQuery) ?? false)) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 extension String {

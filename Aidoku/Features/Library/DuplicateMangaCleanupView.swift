@@ -19,7 +19,10 @@ struct DuplicateMangaItem: Identifiable, Sendable {
     let sourceName: String
     let unreadCount: Int
     let chapterCount: Int
+    let completedCount: Int
+    let highestReadChapterNumber: Float?
     let latestChapterNumber: Float?
+    let hasProgress: Bool
     let source: AidokuRunner.Source?
 }
 
@@ -28,6 +31,19 @@ struct DuplicateMangaGroup: Identifiable, Sendable {
     let normalizedTitle: String
     let displayTitle: String
     var items: [DuplicateMangaItem]
+
+    var hasAnyProgress: Bool {
+        items.contains(where: \.hasProgress)
+    }
+}
+
+private struct DuplicateItemStats: Sendable {
+    let cover: String?
+    let unread: Int
+    let totalChapters: Int
+    let completedCount: Int
+    let highestReadChapter: Float?
+    let hasProgress: Bool
 }
 
 @MainActor
@@ -35,6 +51,8 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
     @Published var groups: [DuplicateMangaGroup] = []
     @Published var isLoading = false
     @Published var deletingKey: String?
+    @Published var mergingGroupId: String?
+    @Published var statusMessage: String?
 
     func loadDuplicates() async {
         isLoading = true
@@ -50,9 +68,9 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
             return
         }
 
-        let statsByKey: [String: (cover: String?, unread: Int, totalChapters: Int)] =
+        let statsByKey: [String: DuplicateItemStats] =
             await CoreDataManager.shared.container.performBackgroundTask { context in
-                var map: [String: (String?, Int, Int)] = [:]
+                var map: [String: DuplicateItemStats] = [:]
                 for identifier in allIdentifiers {
                     let key = LibraryIndexStore.makeKey(
                         sourceId: identifier.sourceKey,
@@ -66,8 +84,30 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
                         scanlators: filters.scanlators,
                         context: context
                     )
-                    let total = CoreDataManager.shared.getChapters(mangaId: identifier, context: context).count
-                    map[key] = (mangaObject?.cover, unread, total)
+                    let chapters = CoreDataManager.shared.getChapters(mangaId: identifier, context: context)
+                    let chaptersById = Dictionary(grouping: chapters, by: \.id).compactMapValues(\.first)
+                    let histories = CoreDataManager.shared.getHistoryForManga(mangaId: identifier, context: context)
+                    let completedCount = histories.filter(\.completed).count
+                    let highestReadChapter = histories
+                        .filter { $0.completed || $0.progress > 0 }
+                        .compactMap { history -> Float? in
+                            let ch = history.chapter ?? chaptersById[history.chapterId]
+                            return ch?.chapter?.floatValue
+                        }
+                        .max()
+                    let libraryObj = CoreDataManager.shared.getLibraryManga(mangaId: identifier, context: context)
+                    let hasProgress = completedCount > 0
+                        || histories.contains(where: { $0.progress > 0 })
+                        || libraryObj?.lastRead != nil
+
+                    map[key] = DuplicateItemStats(
+                        cover: mangaObject?.cover,
+                        unread: unread,
+                        totalChapters: chapters.count,
+                        completedCount: completedCount,
+                        highestReadChapter: highestReadChapter,
+                        hasProgress: hasProgress
+                    )
                 }
                 return map
             }
@@ -82,6 +122,7 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
                 let sourceName = source?.name ?? fallbackSourceName
                 let stats = statsByKey[entry.key]
                 let cover = (stats?.cover?.isEmpty == false ? stats?.cover : nil) ?? entry.cover
+                let highest = stats?.highestReadChapter ?? entry.latestChapterNumber
 
                 return DuplicateMangaItem(
                     key: entry.key,
@@ -91,7 +132,10 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
                     sourceName: sourceName,
                     unreadCount: stats?.unread ?? 0,
                     chapterCount: stats?.totalChapters ?? 0,
+                    completedCount: stats?.completedCount ?? 0,
+                    highestReadChapterNumber: highest,
                     latestChapterNumber: entry.latestChapterNumber,
+                    hasProgress: stats?.hasProgress ?? false,
                     source: source
                 )
             }
@@ -108,26 +152,80 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
         groups = loadedGroups
     }
 
-    func deleteItem(_ item: DuplicateMangaItem) async {
+    func deleteItem(_ item: DuplicateMangaItem, mergeIntoGroup group: DuplicateMangaGroup? = nil) async {
         deletingKey = item.key
         defer { deletingKey = nil }
 
-        await MangaManager.shared.removeFromLibrary(mangaId: item.identifier)
-
-        withAnimation {
-            groups = groups.compactMap { group in
-                var updated = group
-                updated.items.removeAll { $0.key == item.key }
-                return updated.items.count > 1 ? updated : nil
+        var mergedChapters = 0
+        if let group {
+            let targets = group.items.filter { $0.key != item.key }
+            for target in targets {
+                mergedChapters += await CoreDataManager.shared.mergeReadingProgress(
+                    from: item.identifier,
+                    to: target.identifier
+                )
             }
         }
+
+        await MangaManager.shared.removeFromLibrary(mangaId: item.identifier)
+
+        if group != nil {
+            _ = await LibraryIndexStore.shared.rebuildFromCoreData()
+            NotificationCenter.default.post(name: .updateHistory, object: nil)
+            NotificationCenter.default.post(name: .updateLibrary, object: nil)
+            GitHubSyncManager.shared.scheduleSync()
+            if mergedChapters > 0 {
+                statusMessage = String(
+                    format: NSLocalizedString("DEDUPLICATE_MERGED_AND_DELETED_FORMAT"),
+                    item.sourceName,
+                    mergedChapters
+                )
+            }
+        }
+
+        if group != nil {
+            await loadDuplicates()
+        } else {
+            withAnimation {
+                groups = groups.compactMap { currentGroup in
+                    var updated = currentGroup
+                    updated.items.removeAll { $0.key == item.key }
+                    return updated.items.count > 1 ? updated : nil
+                }
+            }
+        }
+    }
+
+    func alignProgress(in group: DuplicateMangaGroup) async {
+        mergingGroupId = group.id
+        defer { mergingGroupId = nil }
+
+        var totalMerged = 0
+        for sourceItem in group.items where sourceItem.hasProgress {
+            for targetItem in group.items where targetItem.key != sourceItem.key {
+                totalMerged += await CoreDataManager.shared.mergeReadingProgress(
+                    from: sourceItem.identifier,
+                    to: targetItem.identifier
+                )
+            }
+        }
+
+        _ = await LibraryIndexStore.shared.rebuildFromCoreData()
+        NotificationCenter.default.post(name: .updateHistory, object: nil)
+        NotificationCenter.default.post(name: .updateLibrary, object: nil)
+        GitHubSyncManager.shared.scheduleSync()
+        await loadDuplicates()
+
+        statusMessage = totalMerged > 0
+            ? String(format: NSLocalizedString("DEDUPLICATE_SYNC_PROGRESS_DONE_FORMAT"), totalMerged)
+            : NSLocalizedString("DEDUPLICATE_SYNC_PROGRESS_UP_TO_DATE")
     }
 }
 
 struct DuplicateMangaCleanupView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel = DuplicateMangaCleanupViewModel()
-    @State private var pendingDeletion: DuplicateMangaItem?
+    @State private var pendingDeletion: (item: DuplicateMangaItem, group: DuplicateMangaGroup)?
 
     var body: some View {
         Group {
@@ -162,11 +260,28 @@ struct DuplicateMangaCleanupView: View {
                                     item: item,
                                     isDeleting: viewModel.deletingKey == item.key
                                 ) {
-                                    pendingDeletion = item
+                                    pendingDeletion = (item, group)
                                 }
                             }
                         } header: {
-                            Text("\(group.displayTitle) (\(group.items.count))")
+                            HStack {
+                                Text("\(group.displayTitle) (\(group.items.count))")
+                                Spacer()
+                                if group.hasAnyProgress {
+                                    Button {
+                                        Task { await viewModel.alignProgress(in: group) }
+                                    } label: {
+                                        if viewModel.mergingGroupId == group.id {
+                                            ProgressView()
+                                                .scaleEffect(0.75)
+                                        } else {
+                                            Text(NSLocalizedString("DEDUPLICATE_SYNC_PROGRESS"))
+                                                .font(.caption)
+                                        }
+                                    }
+                                    .disabled(viewModel.mergingGroupId != nil || viewModel.deletingKey != nil)
+                                }
+                            }
                         }
                     }
                 }
@@ -187,7 +302,7 @@ struct DuplicateMangaCleanupView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .disabled(viewModel.isLoading || viewModel.deletingKey != nil)
+                .disabled(viewModel.isLoading || viewModel.deletingKey != nil || viewModel.mergingGroupId != nil)
             }
         }
         .refreshable {
@@ -196,7 +311,7 @@ struct DuplicateMangaCleanupView: View {
         .task {
             await viewModel.loadDuplicates()
         }
-        .alert(
+        .confirmationDialog(
             NSLocalizedString("DEDUPLICATE_DELETE_CONFIRM_TITLE"),
             isPresented: Binding(
                 get: { pendingDeletion != nil },
@@ -206,23 +321,64 @@ struct DuplicateMangaCleanupView: View {
                     }
                 }
             ),
+            titleVisibility: .visible,
             presenting: pendingDeletion
-        ) { item in
+        ) { selection in
+            if selection.item.hasProgress && selection.group.items.count > 1 {
+                Button(NSLocalizedString("DEDUPLICATE_MERGE_AND_DELETE")) {
+                    pendingDeletion = nil
+                    Task {
+                        await viewModel.deleteItem(selection.item, mergeIntoGroup: selection.group)
+                    }
+                }
+                Button(NSLocalizedString("DEDUPLICATE_DELETE_WITHOUT_MERGE"), role: .destructive) {
+                    pendingDeletion = nil
+                    Task { await viewModel.deleteItem(selection.item) }
+                }
+            } else {
+                Button(NSLocalizedString("DELETE"), role: .destructive) {
+                    pendingDeletion = nil
+                    Task { await viewModel.deleteItem(selection.item) }
+                }
+            }
             Button(NSLocalizedString("CANCEL"), role: .cancel) {
                 pendingDeletion = nil
             }
-            Button(NSLocalizedString("DELETE"), role: .destructive) {
-                pendingDeletion = nil
-                Task { await viewModel.deleteItem(item) }
-            }
-        } message: { item in
-            Text(
-                String(
-                    format: NSLocalizedString("DEDUPLICATE_DELETE_CONFIRM_MESSAGE"),
-                    item.sourceName,
-                    item.title
+        } message: { selection in
+            if selection.item.hasProgress && selection.group.items.count > 1 {
+                Text(
+                    String(
+                        format: NSLocalizedString("DEDUPLICATE_MERGE_DELETE_MESSAGE"),
+                        selection.item.sourceName,
+                        selection.item.title
+                    )
                 )
+            } else {
+                Text(
+                    String(
+                        format: NSLocalizedString("DEDUPLICATE_DELETE_CONFIRM_MESSAGE"),
+                        selection.item.sourceName,
+                        selection.item.title
+                    )
+                )
+            }
+        }
+        .alert(
+            NSLocalizedString("DEDUPLICATE_LIBRARY"),
+            isPresented: Binding(
+                get: { viewModel.statusMessage != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.statusMessage = nil
+                    }
+                }
             )
+        ) {
+            Button(NSLocalizedString("OK"), role: .cancel) {
+                viewModel.statusMessage = nil
+            }
+        } message: {
+            Text(viewModel.statusMessage ?? "")
         }
     }
 }
@@ -279,7 +435,7 @@ private struct DuplicateMangaRow: View {
                 Text(subtitleSummary)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 8)
@@ -304,7 +460,10 @@ private struct DuplicateMangaRow: View {
         if item.chapterCount > 0 {
             parts.append(String(format: NSLocalizedString("DEDUPLICATE_CHAPTER_COUNT_FORMAT"), item.chapterCount))
         }
-        if let latest = item.latestChapterNumber {
+        if item.completedCount > 0 {
+            parts.append(String(format: NSLocalizedString("DEDUPLICATE_COMPLETED_COUNT_FORMAT"), item.completedCount))
+        }
+        if let latest = item.highestReadChapterNumber {
             let formatted = latest.truncatingRemainder(dividingBy: 1) == 0
                 ? String(Int(latest))
                 : String(latest)

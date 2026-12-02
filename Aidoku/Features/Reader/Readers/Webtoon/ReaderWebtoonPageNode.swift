@@ -14,6 +14,34 @@ import Vision
 import VisionKit
 import ZIPFoundation
 
+final class WebtoonPageRetryButton: UIButton {
+    var onTap: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var config = UIButton.Configuration.filled()
+        config.title = NSLocalizedString("WEBTOON_TAP_TO_RETRY")
+        config.image = UIImage(systemName: "arrow.clockwise")
+        config.imagePadding = 6
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        config.baseForegroundColor = UIColor.label
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+        configuration = config
+        titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        addTarget(self, action: #selector(didTap), for: .touchUpInside)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func didTap() {
+        onTap?()
+    }
+}
+
 class ReaderWebtoonPageNode: BaseObservingCellNode {
     let source: AidokuRunner.Source?
     let page: Page
@@ -84,6 +112,20 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     lazy var progressNode = ASCellNode(viewBlock: {
         CircularProgressView()
     })
+
+    lazy var retryButtonNode: ASDisplayNode = {
+        let node = ASDisplayNode { [weak self] in
+            let button = WebtoonPageRetryButton()
+            button.onTap = { [weak self] in
+                self?.handleRetryButtonTap()
+            }
+            return button
+        }
+        node.isHidden = true
+        node.isUserInteractionEnabled = false
+        node.style.preferredSize = CGSize(width: 210, height: 44)
+        return node
+    }()
 
     init(
         source: AidokuRunner.Source?,
@@ -171,6 +213,8 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         imageNode.alpha = 0
         textNode.alpha = 0
         progressNode.isHidden = false
+        retryButtonNode.isHidden = true
+        retryButtonNode.isUserInteractionEnabled = false
     }
 
     override func animateLayoutTransition(_ context: ASContextTransitioning) {
@@ -269,18 +313,27 @@ extension ReaderWebtoonPageNode {
                 )
             }
         } else {
+            let placeholderOverlay = ASOverlayLayoutSpec(
+                child: progressNode,
+                overlay: ASCenterLayoutSpec(
+                    horizontalPosition: .center,
+                    verticalPosition: .center,
+                    sizingOption: [],
+                    child: retryButtonNode
+                )
+            )
             if pillarbox && isPillarboxOrientation() {
                 let percent = (100 - pillarboxAmount) / 100
                 let ratio = percent * (ratio ?? Self.defaultRatio)
 
                 return ASRatioLayoutSpec(
                     ratio: ratio,
-                    child: progressNode
+                    child: placeholderOverlay
                 )
             } else {
                 return ASRatioLayoutSpec(
                     ratio: ratio ?? Self.defaultRatio,
-                    child: progressNode
+                    child: placeholderOverlay
                 )
             }
         }
@@ -312,10 +365,14 @@ extension ReaderWebtoonPageNode {
     func loadPage() async {
         guard image == nil, text == nil, !Task.isCancelled else { return }
 
-        imageNode.alpha = 0
-        textNode.alpha = 0
-        progressNode.isHidden = false
-        progressNode.isUserInteractionEnabled = false
+        await MainActor.run {
+            imageNode.alpha = 0
+            textNode.alpha = 0
+            progressNode.isHidden = false
+            progressNode.isUserInteractionEnabled = false
+            retryButtonNode.isHidden = true
+            retryButtonNode.isUserInteractionEnabled = false
+        }
 
         if let image = page.image {
             self.image = image
@@ -331,7 +388,25 @@ extension ReaderWebtoonPageNode {
         } else if let text = page.text {
             loadText(text)
         } else {
-            // TODO: show error
+            await showLoadFailure()
+        }
+    }
+
+    @MainActor
+    private func showLoadFailure() async {
+        await progressView.setProgress(value: 0, withAnimation: true)
+        guard image == nil, text == nil else { return }
+        progressNode.isHidden = true
+        retryButtonNode.isHidden = false
+        retryButtonNode.isUserInteractionEnabled = true
+    }
+
+    private func handleRetryButtonTap() {
+        cancelPageLoad()
+        pageLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.reloadCurrentImage()
+            self.pageLoadTask = nil
         }
     }
 
@@ -375,62 +450,79 @@ extension ReaderWebtoonPageNode {
         // Store current image request for reload functionality
         self.currentImageRequest = request
 
-        let imageTask = ImagePipeline.shared.loadImage(
-            with: request,
-            progress: { [weak progressView] _, completed, total in
-                guard let progressView else { return }
-                Task { @MainActor in
-                    progressView.setProgress(value: Float(completed) / Float(total), withAnimation: false)
+        let maxAttempts = url.isFileURL ? 1 : 3
+        let retryDelaysNs: [UInt64] = [800_000_000, 1_800_000_000]
+
+        for attempt in 0..<maxAttempts {
+            guard !Task.isCancelled else { return }
+
+            if attempt > 0 {
+                // Evict stale or partially cached failure before retrying automatically
+                clearCurrentImageCache()
+                let delayNs = retryDelaysNs[min(attempt - 1, retryDelaysNs.count - 1)]
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled else { return }
+                await self.progressView.setProgress(value: 0, withAnimation: false)
+            }
+
+            let imageTask = ImagePipeline.shared.loadImage(
+                with: request,
+                progress: { [weak progressView] _, completed, total in
+                    guard let progressView, total > 0 else { return }
+                    Task { @MainActor in
+                        progressView.setProgress(value: Float(completed) / Float(total), withAnimation: false)
+                    }
+                },
+                completion: { _ in }
+            )
+            self.imageTask = imageTask
+
+            do {
+                let response = try await imageTask.response
+                guard !Task.isCancelled else { return }
+                image = response.image
+                if response.container.type == .gif, let data = response.container.data {
+                    imageNode.animate(withGIFData: data)
                 }
-            },
-            completion: { _ in }
-        )
-        self.imageTask = imageTask
+                if isNodeLoaded {
+                    displayPage()
+                }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
 
-        do {
-            let response = try await imageTask.response
-            guard !Task.isCancelled else { return }
-            image = response.image
-            if response.container.type == .gif, let data = response.container.data {
-                imageNode.animate(withGIFData: data)
-            }
-            if isNodeLoaded {
-                displayPage()
-            }
-        } catch {
-            guard !Task.isCancelled else { return }
+                switch error {
+                    case .dataLoadingFailed, .dataIsEmpty:
+                        // we can still send to image processor even if the request failed
+                        if request.userInfo[.processesKey] as? Bool == true {
+                            let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
+                            if let processor {
+                                let result = await Task.detached {
+                                    try? processor.processWithoutImage(request: request)
+                                }.value
 
-            switch error {
-                case .dataLoadingFailed, .dataIsEmpty:
-                    // we can still send to image processor even if the request failed
-                    if request.userInfo[.processesKey] as? Bool == true {
-                        let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
-                        if let processor {
-                            let result = await Task.detached {
-                                try? processor.processWithoutImage(request: request)
-                            }.value
+                                guard !Task.isCancelled else { return }
 
-                            guard !Task.isCancelled else { return }
-
-                            if let result {
-                                self.image = result.image
-                                if result.type == .gif, let data = result.data {
-                                    self.imageNode.animate(withGIFData: data)
+                                if let result {
+                                    self.image = result.image
+                                    if result.type == .gif, let data = result.data {
+                                        self.imageNode.animate(withGIFData: data)
+                                    }
+                                    if self.isNodeLoaded {
+                                        self.displayPage()
+                                    }
+                                    return
                                 }
-                                if self.isNodeLoaded {
-                                    self.displayPage()
-                                }
-                                return
                             }
                         }
-                    }
-                default:
-                    break
+                    default:
+                        break
+                }
             }
-
-            // TODO: handle failure
-            await self.progressView.setProgress(value: 0, withAnimation: true)
         }
+
+        guard !Task.isCancelled else { return }
+        await showLoadFailure()
     }
 
     private func loadImage(base64: String) async {
@@ -490,7 +582,11 @@ extension ReaderWebtoonPageNode {
         self.imageProcessingTask = processingTask
         let image = await processingTask.value
         self.imageProcessingTask = nil
-        guard !Task.isCancelled, let image else { return }
+        guard !Task.isCancelled else { return }
+        guard let image else {
+            await showLoadFailure()
+            return
+        }
 
         ImagePipeline.shared.cache.storeCachedImage(ImageContainer(image: image), for: request)
         self.image = image
@@ -504,6 +600,7 @@ extension ReaderWebtoonPageNode {
             from: zipURL,
             path: filePath
         ) else {
+            await showLoadFailure()
             return
         }
         await loadImage(url: extractedURL, context: nil)
@@ -524,6 +621,8 @@ extension ReaderWebtoonPageNode {
 
         if let image {
             progressNode.isHidden = true
+            retryButtonNode.isHidden = true
+            retryButtonNode.isUserInteractionEnabled = false
             imageNode.image = image
 
             Task { @MainActor in
@@ -554,6 +653,8 @@ extension ReaderWebtoonPageNode {
             }
         } else if let text {
             progressNode.isHidden = true
+            retryButtonNode.isHidden = true
+            retryButtonNode.isUserInteractionEnabled = false
             textNode.content = MarkdownView(text)
             clearDictionaryOverlays()
         }
@@ -674,6 +775,8 @@ extension ReaderWebtoonPageNode {
         imageNode.alpha = 0
         textNode.alpha = 0
         progressNode.isHidden = false
+        retryButtonNode.isHidden = true
+        retryButtonNode.isUserInteractionEnabled = false
     }
 
 }
