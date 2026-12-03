@@ -146,10 +146,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 "Reader.textTheme": "default",
                 "Reader.textAppearance": "system",
 
-                "Advanced.diskCacheSizeLimitMB": "500"
+                "Advanced.diskCacheSizeLimitMB": "500",
+                "Advanced.recordDomains": false
             ]
         )
         AppSettings.registerDefaults()
+        DomainRecorderInstaller.install()
 
         // PlayCover fix: eagerly initialize the Core Data stack on the main thread
         // before any background migration task touches it. The `lazy var container`
@@ -178,6 +180,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             let dataLoader: DataLoader = {
                 let config = URLSessionConfiguration.default
                 config.urlCache = nil
+                var classes = config.protocolClasses ?? []
+                if !classes.contains(where: { $0 == DomainRecorderURLProtocol.self }) {
+                    classes.insert(DomainRecorderURLProtocol.self, at: 0)
+                    config.protocolClasses = classes
+                }
                 return DataLoader(configuration: config)
             }()
             let dataCache = try? DataCache(name: "app.aidoku.Aidoku.datacache") // disk cache

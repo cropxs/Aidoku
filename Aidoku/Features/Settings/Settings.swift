@@ -174,6 +174,13 @@ enum Settings {
                     icon: .system(name: "arrow.down.circle.fill", color: "blue", inset: 6)
                 ))
             )
+        ]))),
+        .init(value: .group(.init(items: [
+            .init(
+                key: DomainRecorder.enabledDefaultsKey,
+                title: NSLocalizedString("DOMAIN_RECORDER"),
+                value: .custom
+            )
         ])))
     ]
 }

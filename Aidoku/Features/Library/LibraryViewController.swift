@@ -779,8 +779,14 @@ extension LibraryViewController {
     }
 
     private func openDuplicateMangaCleanup() {
-        let controller = UIHostingController(rootView: DuplicateMangaCleanupView())
-        present(UINavigationController(rootViewController: controller), animated: true)
+        let navController = UINavigationController()
+        let controller = UIHostingController(
+            rootView: DuplicateMangaCleanupView { [weak navController] in
+                navController?.dismiss(animated: true)
+            }
+        )
+        navController.viewControllers = [controller]
+        present(navController, animated: true)
     }
 
     private func fillMissingLibraryCovers() {

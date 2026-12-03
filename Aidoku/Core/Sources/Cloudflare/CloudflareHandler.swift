@@ -89,6 +89,7 @@ actor CloudflareHandler: NSObject {
     }
 
     func handle(request: URLRequest) async throws -> (Data, URLResponse) {
+        DomainRecorder.shared.record(url: request.url)
         // handle challenges one at a time, waiting for a solution for the request url host
         try await awaitChallenge(for: request)
 
@@ -277,6 +278,10 @@ extension CloudflareHandler {
 
     // handle web view reload/redirect
     nonisolated func navigated(webView: WKWebView, for request: URLRequest) async {
+        DomainRecorder.shared.record(url: request.url)
+        await MainActor.run {
+            DomainRecorder.shared.record(url: webView.url)
+        }
         guard let url = request.url, let host = url.host?.lowercased() else { return }
 
         await MainActor.run {

@@ -161,6 +161,10 @@ extension ReaderViewController {
                 readerBackgroundColor: bgColor
             )
         )
+        let onClose: () -> Void = { [weak controller] in
+            controller?.dismiss(animated: true)
+        }
+        controller.rootView.onClose = onClose
         present(controller, animated: true)
     }
 

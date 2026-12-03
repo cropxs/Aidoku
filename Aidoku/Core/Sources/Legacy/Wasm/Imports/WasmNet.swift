@@ -159,6 +159,7 @@ extension WasmNet {
         }
 
         guard let request = modifyRequest(urlRequest) else { return nil }
+        DomainRecorder.shared.record(url: request.url)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             self.incrementRequest()

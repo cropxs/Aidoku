@@ -16,6 +16,7 @@ struct ReaderLongScreenshotView: View {
     let source: AidokuRunner.Source?
     let temporaryPageStore: ReaderTemporaryPageStore
     let readerBackgroundColor: UIColor
+    var onClose: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -58,7 +59,7 @@ struct ReaderLongScreenshotView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(NSLocalizedString("DONE")) {
-                        dismiss()
+                        closeSheet()
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -309,8 +310,18 @@ struct ReaderLongScreenshotView: View {
                 }
             }
             savedToPhotos = true
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            closeSheet()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func closeSheet() {
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
         }
     }
 }

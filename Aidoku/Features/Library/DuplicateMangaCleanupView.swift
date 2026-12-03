@@ -223,6 +223,7 @@ private final class DuplicateMangaCleanupViewModel: ObservableObject {
 }
 
 struct DuplicateMangaCleanupView: View {
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel = DuplicateMangaCleanupViewModel()
     @State private var pendingDeletion: (item: DuplicateMangaItem, group: DuplicateMangaGroup)?
@@ -293,7 +294,11 @@ struct DuplicateMangaCleanupView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button(NSLocalizedString("DONE")) {
-                    dismiss()
+                    if let onClose {
+                        onClose()
+                    } else {
+                        dismiss()
+                    }
                 }
             }
             ToolbarItem(placement: .primaryAction) {

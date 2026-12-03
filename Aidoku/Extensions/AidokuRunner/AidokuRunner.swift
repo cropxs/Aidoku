@@ -20,6 +20,7 @@ extension InterpreterConfiguration {
                 } else {
                     originalRequest
                 }
+                DomainRecorder.shared.record(url: request.url)
 
                 do {
                     let (data, response) = try await URLSession.shared.data(for: request)
