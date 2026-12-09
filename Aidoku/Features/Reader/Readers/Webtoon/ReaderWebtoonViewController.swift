@@ -64,6 +64,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     // Stores the last calculated page number
     private var previousPage = 0
+    private var lastPreloadCheckOffsetY: CGFloat = -.greatestFiniteMagnitude
 
     private var autoScrollDisplayLink: CADisplayLink?
     private var autoScrollLastTimestamp: CFTimeInterval?
@@ -121,12 +122,25 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 //        collectionNode.view.prefetchDataSource = self
 //        collectionNode.isPrefetchingEnabled = true
 
-        // override texture's automatic decreased preloading range
-        defaultPreloadTuning = collectionNode.tuningParameters(for: .full, rangeType: .preload)
-        collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .display), for: .minimum, rangeType: .display)
-        collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .preload), for: .minimum, rangeType: .preload)
-        collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .display), for: .lowMemory, rangeType: .display)
-        collectionNode.setTuningParameters(collectionNode.tuningParameters(for: .preload), for: .lowMemory, rangeType: .preload)
+        // override texture's automatic decreased preloading range and keep generous offscreen buffers
+        // so nudging back up does not immediately evict and re-decode pages
+        let baseDisplay = collectionNode.tuningParameters(for: .full, rangeType: .display)
+        let tunedDisplay = ASRangeTuningParameters(
+            leadingBufferScreenfuls: max(baseDisplay.leadingBufferScreenfuls, 1.5),
+            trailingBufferScreenfuls: max(baseDisplay.trailingBufferScreenfuls, 1)
+        )
+        let basePreload = collectionNode.tuningParameters(for: .full, rangeType: .preload)
+        let tunedPreload = ASRangeTuningParameters(
+            leadingBufferScreenfuls: max(basePreload.leadingBufferScreenfuls, 2.5),
+            trailingBufferScreenfuls: max(basePreload.trailingBufferScreenfuls, 1.5)
+        )
+        defaultPreloadTuning = tunedPreload
+        collectionNode.setTuningParameters(tunedDisplay, for: .full, rangeType: .display)
+        collectionNode.setTuningParameters(tunedDisplay, for: .minimum, rangeType: .display)
+        collectionNode.setTuningParameters(tunedDisplay, for: .lowMemory, rangeType: .display)
+        collectionNode.setTuningParameters(tunedPreload, for: .full, rangeType: .preload)
+        collectionNode.setTuningParameters(tunedPreload, for: .minimum, rangeType: .preload)
+        collectionNode.setTuningParameters(tunedPreload, for: .lowMemory, rangeType: .preload)
 
         scrollView.contentInset = .zero
         scrollView.showsVerticalScrollIndicator = false
@@ -231,10 +245,14 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     func getCurrentPage() -> Int {
         guard
             let chapter = chapter,
-            let chapterIndex = chapters.firstIndex(of: chapter),
-            let currentPages = pages[safe: chapterIndex]
+            let chapterIndex = chapters.firstIndex(of: chapter)
         else { return 0 }
-        let pageRow = getCurrentPagePath()?.row ?? 0
+        return pageNumber(for: getCurrentPagePath(), chapterIndex: chapterIndex)
+    }
+
+    private func pageNumber(for pagePath: IndexPath?, chapterIndex: Int) -> Int {
+        guard let currentPages = pages[safe: chapterIndex] else { return 0 }
+        let pageRow = pagePath?.row ?? 0
         let hasStartInfo = currentPages.first?.type != .imagePage
         return min(
             max(pageRow + (hasStartInfo ? 0 : 1), 0),
@@ -538,9 +556,11 @@ extension ReaderWebtoonViewController {
             }
         }
 
-        // update page number
-        let page = getCurrentPage()
-        if previousPage != page {
+        // update page number reusing the already-queried pagePath
+        let activeChapterIndex = self.chapter.flatMap { chapters.firstIndex(of: $0) } ?? chapterIndex
+        let page = pageNumber(for: pagePath, chapterIndex: activeChapterIndex)
+        let pageDidChange = previousPage != page
+        if pageDidChange {
             previousPage = page
             delegate?.setCurrentPage(page, position: nil)
         }
@@ -550,7 +570,11 @@ extension ReaderWebtoonViewController {
         }
 
         if infinite {
-            checkNextChapterPreloadIfNeeded()
+            let offsetY = scrollView.contentOffset.y
+            if pageDidChange || abs(offsetY - lastPreloadCheckOffsetY) >= 180 {
+                lastPreloadCheckOffsetY = offsetY
+                checkNextChapterPreloadIfNeeded()
+            }
         }
     }
 
@@ -844,6 +868,14 @@ extension ReaderWebtoonViewController {
         let lastSection = pages.count - 1
         guard let lastSectionPages = pages[safe: lastSection], !lastSectionPages.isEmpty else { return }
         let lastItem = lastSectionPages.count - 1
+        let remainingDistance = scrollView.contentSize.height - (scrollView.contentOffset.y + scrollView.bounds.height)
+        let nearBottomByOffset = scrollView.bounds.height > 0 && remainingDistance < scrollView.bounds.height * 3.5
+
+        // Fast-path skip expensive bottom hit-test while still far from the bottom of the scroll view
+        if !nearBottomByOffset, scrollView.bounds.height > 0, remainingDistance > scrollView.bounds.height * 6 {
+            return
+        }
+
         let bottomPath = getCurrentPagePath(pos: .bottom)
 
         let atEnd = bottomPath == nil || (bottomPath?.section == lastSection && bottomPath?.item == lastItem)
@@ -851,8 +883,6 @@ extension ReaderWebtoonViewController {
         let nearLastPages = bottomPath?.section == lastSection
             && (lastItem - (bottomPath?.item ?? lastItem) <= preloadPageWindow
                 || (lastItem > 0 && Double(bottomPath?.item ?? 0) / Double(lastItem) >= 0.65))
-        let remainingDistance = scrollView.contentSize.height - (scrollView.contentOffset.y + scrollView.bounds.height)
-        let nearBottomByOffset = scrollView.bounds.height > 0 && remainingDistance < scrollView.bounds.height * 3.5
 
         if atEnd || nearLastPages || nearBottomByOffset {
             loadingNext = true
@@ -1015,17 +1045,19 @@ extension ReaderWebtoonViewController {
     private func warmUpLeadingPages(_ leadingPages: [Page]) {
         guard !leadingPages.isEmpty else { return }
         let source = viewModel.source
+        let pageWidth = collectionNode.bounds.width
         Task {
             for page in leadingPages where page.type == .imagePage {
                 guard let urlString = page.imageURL, let url = URL(string: urlString), !url.isFileURL else {
                     continue
                 }
-                let urlRequest = if let source {
-                    await source.getModifiedImageRequest(url: url, context: page.context)
-                } else {
-                    URLRequest(url: url)
-                }
-                _ = try? await ImagePipeline.shared.image(for: ImageRequest(urlRequest: urlRequest))
+                let request = await ReaderWebtoonPageNode.makeImageRequest(
+                    url: url,
+                    context: page.context,
+                    source: source,
+                    pageWidth: pageWidth
+                )
+                _ = try? await ImagePipeline.shared.image(for: request)
             }
         }
     }

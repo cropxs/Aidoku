@@ -54,6 +54,37 @@ class ReaderToolbarView: UIView {
     private let mangaChapterLabel = UILabel()
     private let incognitoModeLabel = UILabel()
     private let currentPageLabel = UILabel()
+    private var sliderBubbleCenterXConstraint: NSLayoutConstraint?
+
+    private lazy var sliderBubbleView: UIVisualEffectView = {
+        let bubble = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        bubble.layer.cornerRadius = 14
+        bubble.layer.cornerCurve = .continuous
+        bubble.clipsToBounds = true
+        bubble.layer.borderWidth = 0.5
+        bubble.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+        bubble.isUserInteractionEnabled = false
+        bubble.alpha = 0
+        bubble.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+
+        bubble.contentView.addSubview(sliderBubbleLabel)
+        sliderBubbleLabel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            sliderBubbleLabel.topAnchor.constraint(equalTo: bubble.contentView.topAnchor, constant: 5),
+            sliderBubbleLabel.bottomAnchor.constraint(equalTo: bubble.contentView.bottomAnchor, constant: -5),
+            sliderBubbleLabel.leadingAnchor.constraint(equalTo: bubble.contentView.leadingAnchor, constant: 12),
+            sliderBubbleLabel.trailingAnchor.constraint(equalTo: bubble.contentView.trailingAnchor, constant: -12)
+        ])
+        return bubble
+    }()
+
+    private lazy var sliderBubbleLabel: UILabel = {
+        let label = UILabel()
+        label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .label
+        label.textAlignment = .center
+        return label
+    }()
 
     private lazy var chapterButton: UIButton = {
         // Icon only, no text: the list icon is the chapter list button.
@@ -108,6 +139,8 @@ class ReaderToolbarView: UIView {
     }
 
     func configure() {
+        clipsToBounds = false
+
         mangaChapterLabel.font = .systemFont(ofSize: 12)
         mangaChapterLabel.textColor = .secondaryLabel
         mangaChapterLabel.textAlignment = .center
@@ -120,7 +153,8 @@ class ReaderToolbarView: UIView {
         incognitoModeLabel.isHidden = !AppSettings.general.incognitoMode.get()
         addSubview(incognitoModeLabel)
 
-        currentPageLabel.font = .systemFont(ofSize: 10)
+        currentPageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        currentPageLabel.textColor = .label
         currentPageLabel.textAlignment = .center
         currentPageLabel.sizeToFit()
         // Let the page count give way first on narrow screens, so the
@@ -129,7 +163,11 @@ class ReaderToolbarView: UIView {
         addSubview(currentPageLabel)
 
         sliderView.semanticContentAttribute = .playback // for rtl languages
+        sliderView.onTrackingStateChanged = { [weak self] isTracking in
+            self?.setSliderBubbleVisible(isTracking)
+        }
         addSubview(sliderView)
+        addSubview(sliderBubbleView)
 
         addSubview(chapterButton)
         addSubview(previousChapterButton)
@@ -144,6 +182,13 @@ class ReaderToolbarView: UIView {
         previousChapterButton.translatesAutoresizingMaskIntoConstraints = false
         nextChapterButton.translatesAutoresizingMaskIntoConstraints = false
         sliderView.translatesAutoresizingMaskIntoConstraints = false
+        sliderBubbleView.translatesAutoresizingMaskIntoConstraints = false
+
+        let bubbleCenterX = sliderBubbleView.centerXAnchor.constraint(equalTo: sliderView.leadingAnchor, constant: 20)
+        sliderBubbleCenterXConstraint = bubbleCenterX
+
+        let centeredPageConstraint = currentPageLabel.centerXAnchor.constraint(equalTo: centerXAnchor)
+        centeredPageConstraint.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             // "MangaTitle-ChapterTitle" under the slider, centered in
@@ -157,22 +202,15 @@ class ReaderToolbarView: UIView {
             incognitoModeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             incognitoModeLabel.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
-            // Bottom row, all vertically centered on the same line:
-            // chapter icon at the leading edge, page count centered,
-            // and previous/next chapter grouped together at the trailing
-            // edge. The row is anchored 19pt above this view's bottom,
-            // i.e. at the same on-screen position as before: this view
-            // is 96pt tall and the toolbar adds the home-indicator safe
-            // area below it (~34pt), so the bar is ~130pt. The extra
-            // height goes entirely between the slider and the row, not
-            // under the row.
             chapterButton.leadingAnchor.constraint(equalTo: incognitoModeLabel.trailingAnchor, constant: 8),
             chapterButton.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
-            previousChapterButton.trailingAnchor.constraint(equalTo: nextChapterButton.leadingAnchor, constant: -28),
+            previousChapterButton.trailingAnchor.constraint(equalTo: nextChapterButton.leadingAnchor, constant: -14),
             previousChapterButton.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
-            currentPageLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            centeredPageConstraint,
+            currentPageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: chapterButton.trailingAnchor, constant: 8),
+            currentPageLabel.trailingAnchor.constraint(lessThanOrEqualTo: previousChapterButton.leadingAnchor, constant: -8),
             currentPageLabel.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
             nextChapterButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
@@ -181,7 +219,10 @@ class ReaderToolbarView: UIView {
             sliderView.heightAnchor.constraint(equalToConstant: 12),
             sliderView.topAnchor.constraint(equalTo: topAnchor, constant: 16),
             sliderView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            sliderView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+            sliderView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+
+            sliderBubbleView.bottomAnchor.constraint(equalTo: sliderView.topAnchor, constant: -12),
+            bubbleCenterX
         ])
     }
 
@@ -251,6 +292,34 @@ class ReaderToolbarView: UIView {
         }
         currentPageLabel.text = String(format: NSLocalizedString("%i_OF_%i"), page, totalPages)
         currentPageValue = page
+        updateSliderBubble(page: page, totalPages: totalPages)
+    }
+
+    private func setSliderBubbleVisible(_ visible: Bool) {
+        if visible, let totalPages {
+            let page = currentPageValue ?? currentPage ?? 1
+            updateSliderBubble(page: page, totalPages: totalPages)
+        }
+        UIView.animate(
+            withDuration: visible ? 0.15 : 0.18,
+            delay: 0,
+            options: [.beginFromCurrentState, .curveEaseOut]
+        ) {
+            self.sliderBubbleView.alpha = visible ? 1 : 0
+            self.sliderBubbleView.transform = visible ? .identity : CGAffineTransform(scaleX: 0.88, y: 0.88)
+        }
+    }
+
+    private func updateSliderBubble(page: Int, totalPages: Int) {
+        sliderBubbleLabel.text = "\(page) / \(totalPages)"
+        sliderBubbleView.layoutIfNeeded()
+        let bubbleWidth = max(sliderBubbleView.bounds.width, sliderBubbleLabel.intrinsicContentSize.width + 24)
+        let sliderWidth = sliderView.bounds.width
+        guard sliderWidth > 0 else { return }
+        let halfWidth = bubbleWidth / 2
+        let rawCenterX = sliderView.thumbCenterX
+        let clampedX = min(max(rawCenterX, halfWidth), max(halfWidth, sliderWidth - halfWidth))
+        sliderBubbleCenterXConstraint?.constant = clampedX
     }
 
     func updatePageLabels() {

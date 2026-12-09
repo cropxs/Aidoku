@@ -171,9 +171,25 @@ class LibraryViewModel {
 
 extension LibraryViewModel {
     nonisolated static let manualPinnedKeysDefaultsKey = "Library.manualPinnedMangaKeys"
+    var lockedCoverKeys: Set<String> = []
 
     nonisolated static func manualPinKey(for mangaId: MangaIdentifier) -> String {
         "\(mangaId.sourceKey)::\(mangaId.mangaKey)"
+    }
+
+    func isCoverLocked(_ mangaId: MangaIdentifier) -> Bool {
+        lockedCoverKeys.contains(Self.manualPinKey(for: mangaId))
+    }
+
+    func setCoverLockedLocally(_ locked: Bool, mangaIds: [MangaIdentifier]) {
+        for id in mangaIds {
+            let key = Self.manualPinKey(for: id)
+            if locked {
+                lockedCoverKeys.insert(key)
+            } else {
+                lockedCoverKeys.remove(key)
+            }
+        }
     }
 
     nonisolated static func loadManualPinnedKeys() -> Set<String> {
@@ -257,11 +273,13 @@ extension LibraryViewModel {
             pinnedManga,
             manga,
             sourceKeys,
+            lockedCovers,
             unappliedFilters
         ) = await CoreDataManager.shared.container.performBackgroundTask { @Sendable [sortMethod, sortAscending, pinType] context in
             var pinnedManga: [MangaInfo] = []
             var manga: [MangaInfo] = []
             var sourceKeys: Set<String> = []
+            var lockedCovers: Set<String> = []
             var unappliedFilters: [LibraryFilter] = []
 
             let request = LibraryMangaObject.fetchRequest()
@@ -283,7 +301,7 @@ extension LibraryViewModel {
                 ]
             }
             guard let libraryObjects = try? context.fetch(request) else {
-                return (false, true, pinnedManga, manga, sourceKeys, unappliedFilters)
+                return (false, true, pinnedManga, manga, sourceKeys, lockedCovers, unappliedFilters)
             }
 
             let actuallyEmpty = libraryObjects.isEmpty
@@ -380,6 +398,10 @@ extension LibraryViewModel {
                     continue main
                 }
 
+                if EditedKeys(rawValue: mangaObject.editedKeys).contains(.cover) {
+                    lockedCovers.insert(Self.manualPinKey(for: info.id))
+                }
+
                 let manualPinned = Self.loadManualPinnedKeys().contains(Self.manualPinKey(for: info.id))
                 if manualPinned {
                     pinnedManga.append(info)
@@ -400,7 +422,7 @@ extension LibraryViewModel {
                 }
             }
 
-            return (true, actuallyEmpty, pinnedManga, manga, sourceKeys, unappliedFilters)
+            return (true, actuallyEmpty, pinnedManga, manga, sourceKeys, lockedCovers, unappliedFilters)
         }
 
         guard success else { return }
@@ -410,6 +432,7 @@ extension LibraryViewModel {
         self.storedPinnedManga = nil
         self.storedManga = nil
         self.sourceKeys = sourceKeys.sorted()
+        self.lockedCoverKeys = lockedCovers
         self.actuallyEmpty = actuallyEmpty
 
         await fetchUnreads(skipSortCheck: true)

@@ -12,7 +12,7 @@ import Nuke
 /// Fetches page image data into the disk cache before a page view exists to display them.
 @MainActor
 final class ReaderPagePrefetcher {
-    private let prefetcher = ImagePrefetcher(pipeline: .shared, destination: .diskCache)
+    private let prefetcher = ImagePrefetcher(pipeline: .shared, destination: .memoryCache)
 
     /// The number of pages already handed to the prefetcher, per chapter key.
     private var prefetchedCounts: [String: Int] = [:]

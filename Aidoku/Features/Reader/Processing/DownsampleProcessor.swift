@@ -10,64 +10,52 @@ import UIKit
 
 struct DownsampleProcessor: ImageProcessing {
     private let size: CGSize
-    @MainActor
-    let scaleFactor = UIScreen.main.scale
+    private let scaleFactor: CGFloat
 
     @MainActor
     init(size: CGSize) {
         self.size = size
+        self.scaleFactor = UIScreen.main.scale
     }
 
     @MainActor
     init(width: CGFloat) {
         self.size = CGSize(width: width, height: CGFloat.infinity)
+        self.scaleFactor = UIScreen.main.scale
+    }
+
+    init(width: CGFloat, scaleFactor: CGFloat) {
+        self.size = CGSize(width: width, height: CGFloat.infinity)
+        self.scaleFactor = scaleFactor
     }
 
     var identifier: String {
-        "com.github.Aidoku/Aidoku/downsample?s=\(size)"
+        "com.github.Aidoku/Aidoku/downsample?s=\(size)&sf=\(scaleFactor)"
     }
 
     func process(_ image: PlatformImage) -> PlatformImage? {
+        guard image.size.width > 0, image.size.height > 0 else { return image }
+
         let scaleHor = size.width / image.size.width
         let scaleVert = size.height / image.size.height
         let scale = min(scaleHor, scaleVert)
 
-        if scale == 1 {
-            return image // no need to scale
-        } else if scale > 1 {
-            return image // don't want to upscale
+        if scale >= 1 {
+            return image.byPreparingForDisplay() ?? image
         }
 
-        let finalSize = CGSize(
-            width: CGFloat(round(image.size.width * scale)),
-            height: CGFloat(round(image.size.height * scale))
+        let targetSize = CGSize(
+            width: max(1, round(image.size.width * scale)),
+            height: max(1, round(image.size.height * scale))
         )
 
-        var data = image.pngData()
-        if data == nil {
-            data = image.jpegData(compressionQuality: 1)
-            if data == nil {
-                return nil
-            }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scaleFactor
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
-
-        let imageSourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let imageSource = CGImageSourceCreateWithData(data! as CFData, imageSourceOptions) else {
-            return nil
-        }
-
-        let maxDimension = round(max(finalSize.width, finalSize.height) * scaleFactor)
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxDimension
-        ] as [CFString: Any] as CFDictionary
-
-        guard let output = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options) else {
-            return nil
-        }
-
-        return PlatformImage(cgImage: output, scale: scaleFactor, orientation: image.imageOrientation)
+        return rendered.byPreparingForDisplay() ?? rendered
     }
 }

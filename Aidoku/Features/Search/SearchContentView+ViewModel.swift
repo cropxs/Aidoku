@@ -22,10 +22,34 @@ extension SearchContentView {
             }
         }
 
+        enum FailureReason: Equatable, Sendable {
+            case timeout
+            case failed
+        }
+
+        struct FailedSource: Identifiable, Equatable {
+            let source: AidokuRunner.Source
+            let reason: FailureReason
+
+            var id: String { source.key }
+
+            static func == (lhs: FailedSource, rhs: FailedSource) -> Bool {
+                lhs.id == rhs.id && lhs.reason == rhs.reason
+            }
+        }
+
+        private enum SourceSearchOutcome: Sendable {
+            case success(AidokuRunner.MangaPageResult)
+            case timeout
+            case failed
+        }
+
         var sources: [AidokuRunner.Source] = []
         var filters: [FilterValue] = []
 
         @Published var results: [SearchResult] = []
+        @Published var failedSources: [FailedSource] = []
+        @Published var retryingSourceKeys: Set<String> = []
         @Published var history: [String] = []
         @Published var pinnedSourceKeys: [String] = []
         @Published var isLoading: Bool = false
@@ -76,6 +100,8 @@ extension SearchContentView.ViewModel {
         if query.isEmpty {
             searchTask?.cancel()
             searchQuery = ""
+            failedSources = []
+            retryingSourceKeys = []
             isLoading = false
             return
         }
@@ -122,13 +148,57 @@ extension SearchContentView.ViewModel {
                 results.removeAll { result in
                     !filteredSources.contains(where: { $0.key == result.source.key })
                 }
+                failedSources.removeAll { failed in
+                    !filteredSources.contains(where: { $0.key == failed.source.key })
+                }
 
                 // add sources that weren't included before
                 let newSources = filteredSources.filter { source in
                     !results.contains(where: { $0.source.key == source.key })
+                        && !failedSources.contains(where: { $0.source.key == source.key })
                 }
                 await appendFetchedData(query: searchQuery, sources: newSources)
             }
+        }
+    }
+
+    func retrySource(_ source: AidokuRunner.Source) {
+        let query = searchQuery
+        guard !query.isEmpty, !retryingSourceKeys.contains(source.key) else { return }
+        retryingSourceKeys.insert(source.key)
+        let timeoutNs = Self.perSourceTimeoutNs
+
+        Task {
+            let outcome = await Self.searchWithTimeout(source: source, query: query, timeoutNs: timeoutNs)
+            retryingSourceKeys.remove(source.key)
+            guard searchQuery == query else { return }
+
+            switch outcome {
+                case .success(let page):
+                    failedSources.removeAll { $0.source.key == source.key }
+                    results.removeAll { $0.source.key == source.key }
+                    results.append(.init(source: source, result: page))
+                    sortResultsByPinned()
+                case .timeout:
+                    upsertFailedSource(source, reason: .timeout)
+                case .failed:
+                    upsertFailedSource(source, reason: .failed)
+            }
+        }
+    }
+
+    func retryAllFailedSources() {
+        let targets = failedSources.map(\.source)
+        for source in targets {
+            retrySource(source)
+        }
+    }
+
+    private func upsertFailedSource(_ source: AidokuRunner.Source, reason: FailureReason) {
+        if let idx = failedSources.firstIndex(where: { $0.source.key == source.key }) {
+            failedSources[idx] = FailedSource(source: source, reason: reason)
+        } else {
+            failedSources.append(FailedSource(source: source, reason: reason))
         }
     }
 }
@@ -235,20 +305,29 @@ extension SearchContentView.ViewModel {
         }.map(\.element)
     }
 
-    private static func searchWithTimeout(
+    private nonisolated static func searchWithTimeout(
         source: AidokuRunner.Source,
         query: String,
         timeoutNs: UInt64
-    ) async -> AidokuRunner.MangaPageResult? {
-        await withTaskGroup(of: AidokuRunner.MangaPageResult?.self) { group in
+    ) async -> SourceSearchOutcome {
+        await withTaskGroup(of: SourceSearchOutcome.self) { group in
             group.addTask {
-                try? await source.getSearchMangaList(query: query, page: 1, filters: [])
+                do {
+                    let page = try await source.getSearchMangaList(query: query, page: 1, filters: [])
+                    return .success(page)
+                } catch {
+                    return .failed
+                }
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: timeoutNs)
-                return nil
+                do {
+                    try await Task.sleep(nanoseconds: timeoutNs)
+                    return .timeout
+                } catch {
+                    return .failed
+                }
             }
-            let first = await group.next() ?? nil
+            let first = await group.next() ?? .failed
             group.cancelAll()
             return first
         }
@@ -256,6 +335,8 @@ extension SearchContentView.ViewModel {
 
     private func fetchData(query: String) async {
         results = []
+        failedSources = []
+        retryingSourceKeys = []
 
         guard !query.isEmpty else { return }
 
@@ -268,7 +349,7 @@ extension SearchContentView.ViewModel {
         let maxConcurrentTasks = 3
         let timeoutNs = Self.perSourceTimeoutNs
 
-        await withTaskGroup(of: (AidokuRunner.Source, AidokuRunner.MangaPageResult?).self) { group in
+        await withTaskGroup(of: (AidokuRunner.Source, SourceSearchOutcome).self) { group in
             // add the initial tasks to the group
             for i in 0..<min(sources.count, maxConcurrentTasks) {
                 let source = sources[i]
@@ -278,7 +359,7 @@ extension SearchContentView.ViewModel {
             }
 
             var index = maxConcurrentTasks
-            while let (source, result) = await group.next() {
+            while let (source, outcome) = await group.next() {
                 if index < sources.count && !Task.isCancelled {
                     // once a task completes, we can start a new one if there are still sources left
                     let source = sources[index]
@@ -287,10 +368,15 @@ extension SearchContentView.ViewModel {
                     }
                     index += 1
                 }
-                if let result {
-                    guard !Task.isCancelled else { return }
-                    results.append(.init(source: source, result: result))
-                    sortResultsByPinned()
+                guard !Task.isCancelled else { return }
+                switch outcome {
+                    case .success(let result):
+                        results.append(.init(source: source, result: result))
+                        sortResultsByPinned()
+                    case .timeout:
+                        upsertFailedSource(source, reason: .timeout)
+                    case .failed:
+                        upsertFailedSource(source, reason: .failed)
                 }
             }
         }

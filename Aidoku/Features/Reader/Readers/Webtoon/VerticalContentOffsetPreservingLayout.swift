@@ -31,6 +31,7 @@ class VerticalContentOffsetPreservingLayout: UICollectionViewFlowLayout {
     }
 
     private var currentAttributes: [IndexPath: UICollectionViewLayoutAttributes] = [:]
+    private var orderedAttributes: [UICollectionViewLayoutAttributes] = []
     private var itemIdentifiers: [IndexPath: AnyHashable] = [:]
 
     private struct ViewportAnchor {
@@ -100,19 +101,24 @@ class VerticalContentOffsetPreservingLayout: UICollectionViewFlowLayout {
 
         // calculate collection view size
         currentAttributes = [:]
+        orderedAttributes = []
         itemIdentifiers = [:]
 
         var origin: CGFloat = 0
         let width = collectionView.bounds.size.width
+        let sectionCount = collectionView.numberOfSections
 
-        for section in 0..<collectionView.numberOfSections {
-            for itemIndex in 0..<collectionView.numberOfItems(inSection: section) {
+        for section in 0..<sectionCount {
+            let itemCount = collectionView.numberOfItems(inSection: section)
+            orderedAttributes.reserveCapacity(orderedAttributes.count + itemCount)
+            for itemIndex in 0..<itemCount {
                 let indexPath = IndexPath(item: itemIndex, section: section)
                 let attributes = UICollectionViewLayoutAttributes(forCellWith: indexPath)
 
                 let size = CGSize(width: width, height: getHeight(for: indexPath))
                 attributes.frame = CGRect(origin: CGPoint(x: 0, y: origin), size: size)
                 currentAttributes[indexPath] = attributes
+                orderedAttributes.append(attributes)
                 itemIdentifiers[indexPath] = itemIdentifier(for: indexPath)
 
                 origin += attributes.frame.size.height + minimumLineSpacing
@@ -124,28 +130,24 @@ class VerticalContentOffsetPreservingLayout: UICollectionViewFlowLayout {
         let transform = CGAffineTransform(scaleX: scale, y: scale)
         contentSize = size.applying(transform)
 
-        if scale != 1 {
+        if scale != 1, size.width > 0, origin > 0 {
             // adjust cells for zoom
-            for section in 0..<collectionView.numberOfSections {
-                for itemIndex in 0..<collectionView.numberOfItems(inSection: section) {
-                    let indexPath = IndexPath(item: itemIndex, section: section)
-                    if let origFrame = currentAttributes[indexPath]?.frame {
-                        let frame = CGRect(
-                            origin: CGPoint(
-                                x: origFrame.origin.x / size.width * contentSize.width,
-                                y: origFrame.origin.y / origin * contentSize.height
-                            ),
-                            size: origFrame.size.applying(transform)
-                        )
-                        // setting frame without transform doesn't scale content,
-                        // and setting frame with transform messes up the scale
-                        currentAttributes[indexPath]?.transform = transform
-                        currentAttributes[indexPath]?.center = CGPoint(
-                            x: frame.origin.x + frame.width / 2,
-                            y: frame.origin.y + frame.height / 2
-                        )
-                    }
-                }
+            for attributes in orderedAttributes {
+                let origFrame = attributes.frame
+                let frame = CGRect(
+                    origin: CGPoint(
+                        x: origFrame.origin.x / size.width * contentSize.width,
+                        y: origFrame.origin.y / origin * contentSize.height
+                    ),
+                    size: origFrame.size.applying(transform)
+                )
+                // setting frame without transform doesn't scale content,
+                // and setting frame with transform messes up the scale
+                attributes.transform = transform
+                attributes.center = CGPoint(
+                    x: frame.origin.x + frame.width / 2,
+                    y: frame.origin.y + frame.height / 2
+                )
             }
         }
 
@@ -201,9 +203,33 @@ class VerticalContentOffsetPreservingLayout: UICollectionViewFlowLayout {
     }
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard !orderedAttributes.isEmpty else { return [] }
+
+        // Binary search the first item whose bottom edge reaches or passes rect.minY.
+        var low = 0
+        var high = orderedAttributes.count - 1
+        var firstVisible = orderedAttributes.count
+        while low <= high {
+            let mid = (low + high) / 2
+            if orderedAttributes[mid].frame.maxY >= rect.minY {
+                firstVisible = mid
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+
+        guard firstVisible < orderedAttributes.count else { return [] }
+
         var attributes: [UICollectionViewLayoutAttributes] = []
-        for item in currentAttributes where rect.intersects(item.value.frame) {
-            attributes.append(item.value)
+        for idx in firstVisible..<orderedAttributes.count {
+            let item = orderedAttributes[idx]
+            if item.frame.minY > rect.maxY {
+                break
+            }
+            if rect.intersects(item.frame) {
+                attributes.append(item)
+            }
         }
         return attributes
     }

@@ -12,6 +12,7 @@ class OldMangaCollectionViewController: BaseCollectionViewController {
     static let sectionSpacing: CGFloat = 6 // extra spacing betweeen sections
 
     var usesListLayout = false
+    var usesTitleBelowCover = false
 
     lazy var dataSource = makeDataSource()
 
@@ -88,7 +89,10 @@ class OldMangaCollectionViewController: BaseCollectionViewController {
                     if self.usesListLayout {
                         return Self.makeListLayoutSection(environment: environment)
                     } else {
-                        return Self.makeGridLayoutSection(environment: environment)
+                        return Self.makeGridLayoutSection(
+                            environment: environment,
+                            titleBelowCover: self.usesTitleBelowCover
+                        )
                     }
                 case nil:
                     return nil
@@ -127,7 +131,10 @@ extension OldMangaCollectionViewController {
         return section
     }
 
-    static func makeGridLayoutSection(environment: NSCollectionLayoutEnvironment) -> NSCollectionLayoutSection {
+    static func makeGridLayoutSection(
+        environment: NSCollectionLayoutEnvironment,
+        titleBelowCover: Bool = false
+    ) -> NSCollectionLayoutSection {
         let layout = AppSettings.appearance.layout.get()
         let containerWidth = environment.container.contentSize.width
         let isLandscape = containerWidth > environment.container.contentSize.height
@@ -138,15 +145,29 @@ extension OldMangaCollectionViewController {
             layout: layout
         )
 
-        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1 / CGFloat(itemsPerRow)),
-            heightDimension: .fractionalWidth(3 / (2 * CGFloat(itemsPerRow)))
-        ))
+        let item: NSCollectionLayoutItem
+        let groupHeight: NSCollectionLayoutDimension
+        if titleBelowCover {
+            let contentWidth = max(1, containerWidth - 32 - itemSpacing * CGFloat(itemsPerRow - 1))
+            let itemWidth = contentWidth / CGFloat(itemsPerRow)
+            let totalHeight = itemWidth * 1.5 + MangaGridCell.belowTitleAreaHeight
+            item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1 / CGFloat(itemsPerRow)),
+                heightDimension: .absolute(totalHeight)
+            ))
+            groupHeight = .absolute(totalHeight)
+        } else {
+            item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1 / CGFloat(itemsPerRow)),
+                heightDimension: .fractionalWidth(3 / (2 * CGFloat(itemsPerRow)))
+            ))
+            groupHeight = .estimated(containerWidth * 3 / (2 * CGFloat(itemsPerRow)))
+        }
 
         let group = NSCollectionLayoutGroup.horizontal(
             layoutSize: NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1),
-                heightDimension: .estimated(containerWidth * 3 / (2 * CGFloat(itemsPerRow)))
+                heightDimension: groupHeight
             ),
             subitem: item,
             count: itemsPerRow

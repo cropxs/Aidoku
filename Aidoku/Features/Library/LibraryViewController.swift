@@ -133,6 +133,8 @@ class LibraryViewController: OldMangaCollectionViewController {
             : NSLocalizedString("CATEGORY_SEARCH")
         navigationItem.searchController = searchController
 
+        usesTitleBelowCover = UserDefaults.standard.bool(forKey: "Library.titleBelowCover")
+
         // navbar buttons
         updateMoreMenu()
 
@@ -511,6 +513,10 @@ class LibraryViewController: OldMangaCollectionViewController {
     // cells with badges
     override func configure(cell: MangaGridCell, info: MangaInfo, indexPath: IndexPath) {
         super.configure(cell: cell, info: info, indexPath: indexPath)
+
+        cell.showsTitleBelowCover = usesTitleBelowCover
+        cell.showsPinnedBadge = viewModel.isManuallyPinned(info.id)
+        cell.showsLockedCoverBadge = viewModel.isCoverLocked(info.id)
 
         cell.badgeNumber = viewModel.badgeType.contains(.unread) ? info.unread : 0
         cell.badgeNumber2 = viewModel.badgeType.contains(.downloaded) ? info.downloads : 0
@@ -1225,10 +1231,27 @@ extension LibraryViewController {
             UIAction(
                 title: NSLocalizedString("LAYOUT_GRID"),
                 image: UIImage(systemName: "square.grid.2x2"),
-                state: usesListLayout ? .off : .on
+                state: (!usesListLayout && !usesTitleBelowCover) ? .on : .off
             ) { [weak self] _ in
-                guard let self, self.usesListLayout else { return }
+                guard let self, self.usesListLayout || self.usesTitleBelowCover else { return }
                 self.usesListLayout = false
+                self.usesTitleBelowCover = false
+                UserDefaults.standard.set(false, forKey: "Library.titleBelowCover")
+                GitHubSyncManager.shared.scheduleSync()
+                self.collectionView.setCollectionViewLayout(self.makeCollectionViewLayout(), animated: true)
+                self.collectionView.reloadData()
+                self.updateMoreMenu()
+            },
+            UIAction(
+                title: NSLocalizedString("LAYOUT_GRID_TITLE_BELOW"),
+                image: UIImage(systemName: "rectangle.grid.2x2"),
+                state: (!usesListLayout && usesTitleBelowCover) ? .on : .off
+            ) { [weak self] _ in
+                guard let self, self.usesListLayout || !self.usesTitleBelowCover else { return }
+                self.usesListLayout = false
+                self.usesTitleBelowCover = true
+                UserDefaults.standard.set(true, forKey: "Library.titleBelowCover")
+                GitHubSyncManager.shared.scheduleSync()
                 self.collectionView.setCollectionViewLayout(self.makeCollectionViewLayout(), animated: true)
                 self.collectionView.reloadData()
                 self.updateMoreMenu()
@@ -1576,6 +1599,7 @@ extension LibraryViewController {
                 Task {
                     await self.viewModel.setManuallyPinned(!allManuallyPinned, mangaIds: mangaInfo.map(\.id))
                     self.updateDataSource()
+                    self.reloadItems()
                 }
             })
 
@@ -1588,7 +1612,10 @@ extension LibraryViewController {
                         image: UIImage(systemName: allLocked ? "lock.open" : "lock")
                     ) { _ in
                         Task {
-                            await CoreDataManager.shared.setCoverLocked(!allLocked, mangaIds: selectedIds)
+                            let newState = !allLocked
+                            await CoreDataManager.shared.setCoverLocked(newState, mangaIds: selectedIds)
+                            self.viewModel.setCoverLockedLocally(newState, mangaIds: selectedIds)
+                            self.reloadItems()
                             NotificationCenter.default.post(name: .updateManga, object: selectedIds.first)
                             GitHubSyncManager.shared.scheduleSync()
                         }

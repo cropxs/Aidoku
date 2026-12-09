@@ -43,6 +43,10 @@ class ReaderSliderView: UIControl {
 
     var minimumValue: CGFloat = 0
     var maximumValue: CGFloat = 1
+    var onTrackingStateChanged: ((Bool) -> Void)?
+    var thumbCenterX: CGFloat {
+        positionForValue(currentValue)
+    }
     var currentValue: CGFloat = 0 {
         didSet {
             let boundedValue = boundValue(
@@ -217,6 +221,7 @@ extension ReaderSliderView {
         }
 
         thumbView.tag = 1
+        onTrackingStateChanged?(true)
         UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseInOut) {
             self.grabberView.transform = CGAffineTransform(scaleX: 3/2, y: 3/2)
             if #available(iOS 26.0, *) {
@@ -256,6 +261,7 @@ extension ReaderSliderView {
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         thumbView.tag = 0
+        onTrackingStateChanged?(false)
         UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseInOut) {
             self.grabberView.transform = .identity
             if #available(iOS 26.0, *) {

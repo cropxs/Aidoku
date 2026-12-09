@@ -14,6 +14,36 @@ import Vision
 import VisionKit
 import ZIPFoundation
 
+final class ReaderWebtoonPageRatioCache: @unchecked Sendable {
+    static let shared = ReaderWebtoonPageRatioCache()
+
+    private let lock = NSLock()
+    private var ratios: [String: CGFloat] = [:]
+    private var insertionOrder: [String] = []
+    private let maxEntries = 1200
+
+    func ratio(for key: String) -> CGFloat? {
+        lock.lock()
+        let value = ratios[key]
+        lock.unlock()
+        return value
+    }
+
+    func set(_ ratio: CGFloat, for key: String) {
+        guard ratio.isFinite, ratio > 0.05, ratio < 50 else { return }
+        lock.lock()
+        if ratios[key] == nil {
+            insertionOrder.append(key)
+            if insertionOrder.count > maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                ratios.removeValue(forKey: evicted)
+            }
+        }
+        ratios[key] = ratio
+        lock.unlock()
+    }
+}
+
 final class WebtoonPageRetryButton: UIButton {
     var onTap: (() -> Void)?
 
@@ -53,11 +83,17 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     var image: UIImage? {
         didSet {
             guard let image, image.size.width > 0 else { return }
-            ratio = image.size.height / image.size.width
+            let computed = image.size.height / image.size.width
+            ratio = computed
+            ReaderWebtoonPageRatioCache.shared.set(computed, for: page.key)
         }
     }
     var text: String?
     var ratio: CGFloat?
+
+    private var displayedImageIdentifier: ObjectIdentifier?
+    private var hasConfiguredContextMenu = false
+    private var lastLaidOutRatio: CGFloat?
 
     private var pageLoadTask: Task<Void, Never>?
     private var imageTask: ImageTask?
@@ -137,6 +173,9 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         self.page = page
         self.temporaryPageStore = temporaryPageStore
         self.pillarboxLayoutState = pillarboxLayoutState
+        let cachedRatio = ReaderWebtoonPageRatioCache.shared.ratio(for: page.key)
+        self.ratio = cachedRatio
+        self.lastLaidOutRatio = cachedRatio
         super.init()
 
         automaticallyManagesSubnodes = true
@@ -144,16 +183,16 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
         addObserver(forName: "Reader.pillarbox") { [weak self] notification in
             self?.pillarbox = notification.object as? Bool ?? false
-            self?.transition()
+            self?.transition(forceLayout: true)
         }
         addObserver(forName: "Reader.pillarboxAmount") { [weak self] notification in
             guard let doubleValue = notification.object as? Double else { return }
             self?.pillarboxAmount = CGFloat(doubleValue)
-            self?.transition()
+            self?.transition(forceLayout: true)
         }
         addObserver(forName: "Reader.pillarboxOrientation") { [weak self] notification in
             self?.pillarboxOrientation = notification.object as? String ?? "both"
-            self?.transition()
+            self?.transition(forceLayout: true)
         }
         addObserver(forName: UIApplication.didReceiveMemoryWarningNotification.rawValue) { [weak self] _ in
             self?.handleMemoryWarning()
@@ -219,12 +258,12 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
     override func animateLayoutTransition(_ context: ASContextTransitioning) {
         UIView.animate(
-            withDuration: 0.3,
+            withDuration: 0.16,
             delay: 0,
             options: [
                 .transitionCrossDissolve,
                 .allowUserInteraction,
-                .curveEaseInOut
+                .curveEaseOut
             ]
         ) {
             if self.image != nil {
@@ -241,8 +280,10 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
             self.textNode.frame = context.finalFrame(for: self.textNode)
             if let delegate = self.delegate {
                 Task { @MainActor in
-                    delegate.scrollView.contentOffset = delegate.collectionNode.contentOffset
                     delegate.zoomView.adjustContentSize()
+                    if !delegate.isContentScrolling {
+                        delegate.scrollView.contentOffset = delegate.collectionNode.contentOffset
+                    }
                 }
             }
             context.completeTransition(true)
@@ -412,15 +453,19 @@ extension ReaderWebtoonPageNode {
         }
     }
 
-    private func loadImage(url: URL, context: PageContext?) async {
+    static func makeImageRequest(
+        url: URL,
+        context: PageContext?,
+        source: AidokuRunner.Source?,
+        pageWidth: CGFloat
+    ) async -> ImageRequest {
         let urlRequest = if !url.isFileURL, let source {
             await source.getModifiedImageRequest(url: url, context: context)
         } else {
             URLRequest(url: url)
         }
 
-        let width = pageWidth
-        let shouldDownsample = UserDefaults.standard.bool(forKey: "Reader.downsampleImages") && width > 0
+        let shouldDownsample = UserDefaults.standard.bool(forKey: "Reader.downsampleImages") && pageWidth > 0
         let shouldUpscale = UserDefaults.standard.bool(forKey: "Reader.upscaleImages")
         let shouldCropBorders = UserDefaults.standard.bool(forKey: "Reader.cropBorders")
         var processors: [ImageProcessing] = []
@@ -438,16 +483,53 @@ extension ReaderWebtoonPageNode {
             processors.append(CropBordersProcessor())
         }
         if shouldDownsample {
-            processors.append(await DownsampleProcessor(width: width))
+            processors.append(await DownsampleProcessor(width: pageWidth))
         } else if shouldUpscale {
             processors.append(UpscaleProcessor())
         }
 
-        let request = ImageRequest(
+        return ImageRequest(
             urlRequest: urlRequest,
             processors: processors,
             userInfo: [.processesKey: usePageProcessor]
         )
+    }
+
+    private nonisolated static func prepareDecodedImage(
+        _ rawImage: UIImage,
+        isGIF: Bool,
+        pageWidth: CGFloat,
+        displayScale: CGFloat
+    ) -> UIImage {
+        guard !isGIF, rawImage.size.width > 0, rawImage.size.height > 0 else { return rawImage }
+        // Cap only genuinely oversized textures to prevent GPU upload hitches while preserving zoom sharpness
+        let maxPointWidth = max(pageWidth * 2.2, 1400)
+        if pageWidth > 0, rawImage.size.width > maxPointWidth {
+            let scale = maxPointWidth / rawImage.size.width
+            let targetSize = CGSize(
+                width: max(1, round(rawImage.size.width * scale)),
+                height: max(1, round(rawImage.size.height * scale))
+            )
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = displayScale
+            format.opaque = false
+            let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+                rawImage.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            return rendered.byPreparingForDisplay() ?? rendered
+        }
+        return rawImage.byPreparingForDisplay() ?? rawImage
+    }
+
+    private func loadImage(url: URL, context: PageContext?) async {
+        let width = pageWidth
+        let request = await Self.makeImageRequest(
+            url: url,
+            context: context,
+            source: source,
+            pageWidth: width
+        )
+        let displayScale = await MainActor.run { UIScreen.main.scale }
 
         // Store current image request for reload functionality
         self.currentImageRequest = request
@@ -482,8 +564,18 @@ extension ReaderWebtoonPageNode {
             do {
                 let response = try await imageTask.response
                 guard !Task.isCancelled else { return }
-                image = response.image
-                if response.container.type == .gif, let data = response.container.data {
+                let isGIF = response.container.type == .gif
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    Self.prepareDecodedImage(
+                        response.image,
+                        isGIF: isGIF,
+                        pageWidth: width,
+                        displayScale: displayScale
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                image = prepared
+                if isGIF, let data = response.container.data {
                     imageNode.animate(withGIFData: data)
                 }
                 if isNodeLoaded {
@@ -622,17 +714,21 @@ extension ReaderWebtoonPageNode {
         }
 
         if let image {
+            let imageId = ObjectIdentifier(image)
+            let alreadyDisplayed = displayedImageIdentifier == imageId && imageNode.alpha >= 0.99
             progressNode.isHidden = true
             retryButtonNode.isHidden = true
             retryButtonNode.isUserInteractionEnabled = false
-            imageNode.image = image
+
+            if displayedImageIdentifier != imageId {
+                displayedImageIdentifier = imageId
+                imageNode.image = image
+            }
 
             Task { @MainActor in
                 imageNode.isUserInteractionEnabled = true
-                imageNode.view.interactions
-                    .filter { $0 is UIContextMenuInteraction }
-                    .forEach { imageNode.view.removeInteraction($0) }
-                if let delegate {
+                if !hasConfiguredContextMenu, let delegate {
+                    hasConfiguredContextMenu = true
                     imageNode.addInteraction(UIContextMenuInteraction(delegate: delegate))
                 }
 
@@ -653,6 +749,10 @@ extension ReaderWebtoonPageNode {
                     scheduleDictionaryTextAnalysis()
                 }
             }
+
+            if alreadyDisplayed {
+                return
+            }
         } else if let text {
             progressNode.isHidden = true
             retryButtonNode.isHidden = true
@@ -667,19 +767,37 @@ extension ReaderWebtoonPageNode {
     private func clearDisplayedImage() {
         imageNode.reset()
         image = nil
+        displayedImageIdentifier = nil
     }
 
-    private func transition() {
+    private func transition(forceLayout: Bool = false) {
         let width = pageWidth
         guard width > 0 else { return }
-        let ratio = if let image, image.size.width > 0 {
+        let targetRatio = if let image, image.size.width > 0 {
             image.size.height / image.size.width
         } else {
             ratio ?? Self.defaultRatio
         }
-        let size = CGSize(width: width, height: width * ratio)
+        let previousRatio = lastLaidOutRatio ?? Self.defaultRatio
+        let ratioChanged = abs(targetRatio - previousRatio) > 0.002
+
+        if !forceLayout && !ratioChanged && image != nil {
+            lastLaidOutRatio = targetRatio
+            Task { @MainActor in
+                guard self.image != nil else { return }
+                if self.imageNode.alpha < 1 {
+                    UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
+                        self.imageNode.alpha = 1
+                    }
+                }
+            }
+            return
+        }
+
+        lastLaidOutRatio = targetRatio
+        let size = CGSize(width: width, height: width * targetRatio)
         frame = CGRect(origin: .zero, size: size)
-        transitionLayout(with: ASSizeRange(min: .zero, max: size), animated: true, shouldMeasureAsync: false)
+        transitionLayout(with: ASSizeRange(min: .zero, max: size), animated: true, shouldMeasureAsync: true)
     }
 
     @MainActor

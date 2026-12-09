@@ -19,8 +19,13 @@ struct ChapterListHeaderView: View {
     @Binding var scanlatorFilter: [String]
 
     @Binding var displayMode: ChapterTitleDisplayMode
+    @Binding var searchText: String
+    var onJumpToCurrentChapter: (() -> Void)?
+
+    @State private var showSearchField = false
 
     private var showMenu: Bool = false
+    private var totalChapterCount: Int = 0
     private var languages: [String] = []
     private var scanlators: [String] = []
     private var mangaId: MangaIdentifier
@@ -34,15 +39,20 @@ struct ChapterListHeaderView: View {
         langFilter: Binding<String?>,
         scanlatorFilter: Binding<[String]>,
         displayMode: Binding<ChapterTitleDisplayMode>,
+        searchText: Binding<String> = .constant(""),
+        onJumpToCurrentChapter: (() -> Void)? = nil,
         mangaId: MangaIdentifier
     ) {
         self.chapterCount = filteredChapters?.count
+        self.totalChapterCount = allChapters?.count ?? filteredChapters?.count ?? 0
         self._sortOption = sortOption
         self._sortAscending = sortAscending
         self._filters = filters
         self._langFilter = langFilter
         self._scanlatorFilter = scanlatorFilter
         self._displayMode = displayMode
+        self._searchText = searchText
+        self.onJumpToCurrentChapter = onJumpToCurrentChapter
         self.mangaId = mangaId
 
         if let allChapters, !allChapters.isEmpty {
@@ -67,27 +77,83 @@ struct ChapterListHeaderView: View {
     }
 
     var body: some View {
-        HStack {
-            let text = if let chapterCount {
-                if chapterCount == 0 {
-                    NSLocalizedString("NO_CHAPTERS")
-                } else if chapterCount == 1 {
-                    NSLocalizedString("1_CHAPTER").lowercased()
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                let text = if let chapterCount {
+                    if chapterCount == 0 {
+                        NSLocalizedString("NO_CHAPTERS")
+                    } else if chapterCount == 1 {
+                        NSLocalizedString("1_CHAPTER").lowercased()
+                    } else {
+                        String(format: NSLocalizedString("%i_CHAPTERS"), chapterCount).lowercased()
+                    }
                 } else {
-                    String(format: NSLocalizedString("%i_CHAPTERS"), chapterCount).lowercased()
+                    NSLocalizedString("LOADING_ELLIPSIS")
                 }
-            } else {
-                NSLocalizedString("LOADING_ELLIPSIS")
+                Text(text)
+                    .font(.headline)
+                    .transition(.scale) // for some reason this makes it animate correctly
+                    .id("chapters")
+
+                Spacer()
+
+                if let onJumpToCurrentChapter, totalChapterCount >= 10 {
+                    Button {
+                        onJumpToCurrentChapter()
+                    } label: {
+                        Image(systemName: "scope")
+                            .font(.subheadline)
+                            .foregroundStyle(.tint)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(NSLocalizedString("JUMP_TO_CURRENT_CHAPTER"))
+                }
+
+                if totalChapterCount >= 10 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showSearchField.toggle()
+                            if !showSearchField {
+                                searchText = ""
+                            }
+                        }
+                    } label: {
+                        Image(systemName: showSearchField || !searchText.isEmpty ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                            .font(.subheadline)
+                            .foregroundStyle(.tint)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(NSLocalizedString("SEARCH_CHAPTERS"))
+                }
+
+                if showMenu {
+                    menu
+                }
             }
-            Text(text)
-                .font(.headline)
-                .transition(.scale) // for some reason this makes it animate correctly
-                .id("chapters")
 
-            Spacer()
-
-            if showMenu {
-                menu
+            if showSearchField || !searchText.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    TextField(NSLocalizedString("SEARCH_CHAPTERS_PLACEHOLDER"), text: $searchText)
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
     }

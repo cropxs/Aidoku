@@ -18,7 +18,9 @@ class MangaGridCell: UICollectionViewCell {
             titleLabel.text
         }
         set {
-            titleLabel.text = newValue ?? NSLocalizedString("UNTITLED")
+            let resolved = newValue ?? NSLocalizedString("UNTITLED")
+            titleLabel.text = resolved
+            belowTitleLabel.text = resolved
         }
     }
 
@@ -31,6 +33,27 @@ class MangaGridCell: UICollectionViewCell {
         }
     }
 
+    var showsPinnedBadge: Bool = false {
+        didSet {
+            pinBadgeView.isHidden = !showsPinnedBadge
+            statusStackView.isHidden = !showsPinnedBadge && !showsLockedCoverBadge
+        }
+    }
+
+    var showsLockedCoverBadge: Bool = false {
+        didSet {
+            lockBadgeView.isHidden = !showsLockedCoverBadge
+            statusStackView.isHidden = !showsPinnedBadge && !showsLockedCoverBadge
+        }
+    }
+
+    var showsTitleBelowCover: Bool = false {
+        didSet {
+            guard showsTitleBelowCover != oldValue else { return }
+            updateTitlePlacement()
+        }
+    }
+
     var badgeNumber: Int {
         get { badgeView.badgeNumber }
         set { badgeView.badgeNumber = newValue }
@@ -40,15 +63,22 @@ class MangaGridCell: UICollectionViewCell {
         set { badgeView.badgeNumber2 = newValue }
     }
 
+    private let coverContainerView = UIView()
     let imageView = GIFImageView()
     private let titleLabel = UILabel()
+    private let belowTitleLabel = UILabel()
     private let overlayView = UIView()
     private let gradient = CAGradientLayer()
 
     private lazy var badgeView = DoubleBadgeView()
 
     private let bookmarkView = UIImageView()
+    private let statusStackView = UIStackView()
+    private lazy var pinBadgeView = Self.makeStatusPill(systemName: "pin.fill")
+    private lazy var lockBadgeView = Self.makeStatusPill(systemName: "lock.fill")
     private let highlightView = UIView()
+
+    private var coverBottomConstraint: NSLayoutConstraint?
 
     private var url: String?
     private var imageTask: ImageTask?
@@ -60,7 +90,8 @@ class MangaGridCell: UICollectionViewCell {
         let shadowOverlayView = UIView()
         shadowOverlayView.alpha = 0
         shadowOverlayView.backgroundColor = UIColor(white: 0, alpha: 0.5)
-        shadowOverlayView.layer.cornerRadius = layer.cornerRadius
+        shadowOverlayView.layer.cornerRadius = Self.coverCornerRadius
+        shadowOverlayView.layer.cornerCurve = .continuous
         shadowOverlayView.translatesAutoresizingMaskIntoConstraints = false
         return shadowOverlayView
     }()
@@ -68,6 +99,34 @@ class MangaGridCell: UICollectionViewCell {
     private lazy var selectionView = SelectionCheckView(style: .bordered)
 
     private var badgeConstraints: [NSLayoutConstraint] = []
+
+    static let coverCornerRadius: CGFloat = 8
+    static let belowTitleAreaHeight: CGFloat = 38
+
+    private static func makeStatusPill(systemName: String) -> UIView {
+        let container = UIView()
+        container.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        container.layer.cornerRadius = 10
+        container.layer.cornerCurve = .continuous
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView()
+        let config = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        icon.image = UIImage(systemName: systemName, withConfiguration: config)
+        icon.tintColor = .white
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(icon)
+
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: 20),
+            container.heightAnchor.constraint(equalToConstant: 20),
+            icon.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        container.isHidden = true
+        return container
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -80,104 +139,156 @@ class MangaGridCell: UICollectionViewCell {
     }
 
     func configure() {
-        contentView.clipsToBounds = true
-        contentView.layer.cornerRadius = 5
-        contentView.layer.borderWidth = 1
-        contentView.layer.borderColor = UIColor.quaternarySystemFill.cgColor
+        contentView.clipsToBounds = false
+
+        coverContainerView.clipsToBounds = true
+        coverContainerView.layer.cornerRadius = Self.coverCornerRadius
+        coverContainerView.layer.cornerCurve = .continuous
+        coverContainerView.layer.borderWidth = 0.5
+        coverContainerView.layer.borderColor = UIColor.quaternarySystemFill.cgColor
+        contentView.addSubview(coverContainerView)
 
         imageView.image = UIImage(named: "MangaPlaceholder")
         imageView.contentMode = .scaleAspectFill
-        contentView.addSubview(imageView)
+        coverContainerView.addSubview(imageView)
 
         gradient.frame = bounds
-        gradient.locations = [0.6, 1]
+        gradient.locations = [0.45, 0.75, 1]
         gradient.colors = [
             UIColor(white: 0, alpha: 0).cgColor,
-            UIColor(white: 0, alpha: 0.7).cgColor
+            UIColor(white: 0, alpha: 0.32).cgColor,
+            UIColor(white: 0, alpha: 0.78).cgColor
         ]
-        gradient.cornerRadius = layer.cornerRadius
+        gradient.cornerRadius = Self.coverCornerRadius
         gradient.needsDisplayOnBoundsChange = true
 
         overlayView.layer.insertSublayer(gradient, at: 0)
-        overlayView.layer.cornerRadius = layer.cornerRadius
-        contentView.addSubview(overlayView)
+        overlayView.layer.cornerRadius = Self.coverCornerRadius
+        overlayView.layer.cornerCurve = .continuous
+        coverContainerView.addSubview(overlayView)
 
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 2
-        titleLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        contentView.addSubview(titleLabel)
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowOpacity = 0.45
+        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        titleLabel.layer.shadowRadius = 2
+        coverContainerView.addSubview(titleLabel)
 
-        contentView.addSubview(badgeView)
+        belowTitleLabel.textColor = .label
+        belowTitleLabel.numberOfLines = 2
+        belowTitleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        belowTitleLabel.lineBreakMode = .byTruncatingTail
+        belowTitleLabel.isHidden = true
+        contentView.addSubview(belowTitleLabel)
+
+        coverContainerView.addSubview(badgeView)
 
         bookmarkView.isHidden = true
         bookmarkView.image = UIImage(named: "bookmark")
         bookmarkView.contentMode = .scaleAspectFit
-        contentView.addSubview(bookmarkView)
+        coverContainerView.addSubview(bookmarkView)
+
+        statusStackView.axis = .horizontal
+        statusStackView.spacing = 4
+        statusStackView.alignment = .center
+        statusStackView.isHidden = true
+        statusStackView.addArrangedSubview(lockBadgeView)
+        statusStackView.addArrangedSubview(pinBadgeView)
+        coverContainerView.addSubview(statusStackView)
 
         highlightView.alpha = 0
-        highlightView.backgroundColor = UIColor(white: 0, alpha: 0.5)
-        highlightView.layer.cornerRadius = layer.cornerRadius
-        contentView.addSubview(highlightView)
+        highlightView.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        highlightView.layer.cornerRadius = Self.coverCornerRadius
+        highlightView.layer.cornerCurve = .continuous
+        coverContainerView.addSubview(highlightView)
 
         selectionView.isHidden = true
 
-        contentView.addSubview(shadowOverlayView)
-        contentView.addSubview(selectionView)
+        coverContainerView.addSubview(shadowOverlayView)
+        coverContainerView.addSubview(selectionView)
     }
 
     func constrain() {
+        coverContainerView.translatesAutoresizingMaskIntoConstraints = false
         imageView.translatesAutoresizingMaskIntoConstraints = false
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        belowTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeView.translatesAutoresizingMaskIntoConstraints = false
         bookmarkView.translatesAutoresizingMaskIntoConstraints = false
+        statusStackView.translatesAutoresizingMaskIntoConstraints = false
         highlightView.translatesAutoresizingMaskIntoConstraints = false
         selectionView.translatesAutoresizingMaskIntoConstraints = false
 
+        let bottomConstraint = coverContainerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        coverBottomConstraint = bottomConstraint
+
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            coverContainerView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            coverContainerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            coverContainerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            bottomConstraint,
 
-            overlayView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            overlayView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            overlayView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            overlayView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            imageView.topAnchor.constraint(equalTo: coverContainerView.topAnchor),
+            imageView.leadingAnchor.constraint(equalTo: coverContainerView.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor),
+            imageView.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor),
 
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            overlayView.topAnchor.constraint(equalTo: coverContainerView.topAnchor),
+            overlayView.leadingAnchor.constraint(equalTo: coverContainerView.leadingAnchor),
+            overlayView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor),
+            overlayView.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor),
+
+            titleLabel.leadingAnchor.constraint(equalTo: coverContainerView.leadingAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor, constant: -8),
+            titleLabel.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor, constant: -8),
+
+            belowTitleLabel.topAnchor.constraint(equalTo: coverContainerView.bottomAnchor, constant: 4),
+            belowTitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
+            belowTitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+            belowTitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
 
             badgeView.heightAnchor.constraint(equalToConstant: 20),
-            badgeView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
-            badgeView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
+            badgeView.topAnchor.constraint(equalTo: coverContainerView.topAnchor, constant: 6),
+            badgeView.leadingAnchor.constraint(equalTo: coverContainerView.leadingAnchor, constant: 6),
 
-            bookmarkView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
-            bookmarkView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            bookmarkView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor, constant: -8),
+            bookmarkView.topAnchor.constraint(equalTo: coverContainerView.topAnchor),
             bookmarkView.widthAnchor.constraint(equalToConstant: 17),
             bookmarkView.heightAnchor.constraint(equalToConstant: 27),
 
-            highlightView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            highlightView.leftAnchor.constraint(equalTo: contentView.leftAnchor),
-            highlightView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            highlightView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            statusStackView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor, constant: -6),
+            statusStackView.topAnchor.constraint(equalTo: coverContainerView.topAnchor, constant: 6),
 
-            shadowOverlayView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            shadowOverlayView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            shadowOverlayView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            shadowOverlayView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            highlightView.topAnchor.constraint(equalTo: coverContainerView.topAnchor),
+            highlightView.leftAnchor.constraint(equalTo: coverContainerView.leftAnchor),
+            highlightView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor),
+            highlightView.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor),
 
-            selectionView.rightAnchor.constraint(equalTo: contentView.rightAnchor, constant: -10),
-            selectionView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            shadowOverlayView.topAnchor.constraint(equalTo: coverContainerView.topAnchor),
+            shadowOverlayView.leadingAnchor.constraint(equalTo: coverContainerView.leadingAnchor),
+            shadowOverlayView.trailingAnchor.constraint(equalTo: coverContainerView.trailingAnchor),
+            shadowOverlayView.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor),
+
+            selectionView.rightAnchor.constraint(equalTo: coverContainerView.rightAnchor, constant: -10),
+            selectionView.bottomAnchor.constraint(equalTo: coverContainerView.bottomAnchor, constant: -10),
             selectionView.widthAnchor.constraint(equalToConstant: 24),
             selectionView.heightAnchor.constraint(equalToConstant: 24)
         ])
     }
 
+    private func updateTitlePlacement() {
+        coverBottomConstraint?.constant = showsTitleBelowCover ? -Self.belowTitleAreaHeight : 0
+        overlayView.isHidden = showsTitleBelowCover
+        titleLabel.isHidden = showsTitleBelowCover
+        belowTitleLabel.isHidden = !showsTitleBelowCover
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        gradient.frame = contentView.bounds
+        gradient.frame = coverContainerView.bounds
     }
 
     override func prepareForReuse() {
@@ -188,6 +299,8 @@ class MangaGridCell: UICollectionViewCell {
         retryTask?.cancel()
         retryTask = nil
         highlightView.alpha = 0
+        showsPinnedBadge = false
+        showsLockedCoverBadge = false
     }
 }
 

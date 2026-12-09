@@ -32,7 +32,12 @@ class ZoomableCollectionView: ASDisplayNode {
     private var tempGestures: [(parent: UIView, gesture: UIGestureRecognizer)] = []
     private var lastHit = Date.distantPast
 
-    var zoomTimer: Timer?
+    private var zoomDisplayLink: CADisplayLink?
+    private var zoomAnimation: ZoomAnimationState?
+
+    deinit {
+        zoomDisplayLink?.invalidate()
+    }
 
     @MainActor
     init(layout: UICollectionViewLayout) {
@@ -157,10 +162,7 @@ extension ZoomableCollectionView: UIScrollViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         // cancel double tap zoom if user starts scrolling mid zoom
-        if let zoomTimer {
-            zoomTimer.invalidate()
-            self.zoomTimer = nil
-        }
+        cancelZoomAnimation()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -180,111 +182,95 @@ extension ZoomableCollectionView: UIScrollViewDelegate {
 
 // MARK: - Double Tap Gesture
 extension ZoomableCollectionView {
-    private class ZoomInfo {
-        let total: Int
-        var value = 0
-
-        let scales: [CGFloat]
-        let points: [CGPoint]
+    private struct ZoomAnimationState {
+        let startTime: CFTimeInterval
+        let duration: CFTimeInterval
+        let startScale: CGFloat
+        let targetScale: CGFloat
+        let startOffset: CGPoint
+        let xLoc: CGFloat
+        let yLoc: CGFloat
         let zoomOut: Bool
-
-        init(total: Int, value: Int = 0, scales: [CGFloat], points: [CGPoint], zoomOut: Bool = false) {
-            self.total = total
-            self.value = value
-            self.scales = scales
-            self.points = points
-            self.zoomOut = zoomOut
-        }
     }
 
-    // simulates an animated zoom
+    private func cancelZoomAnimation() {
+        zoomDisplayLink?.invalidate()
+        zoomDisplayLink = nil
+        zoomAnimation = nil
+    }
+
+    // simulates an animated zoom synced to the display refresh rate
     // necessary since zoom toRect doesn't call scrollViewDidZoom
     @MainActor
     @objc func handleDoubleTap(_ sender: UITapGestureRecognizer) {
-        if let zoomTimer {
-            zoomTimer.invalidate()
-            self.zoomTimer = nil
-        }
+        cancelZoomAnimation()
 
         let location = sender.location(in: sender.view)
-        let xLoc = (location.x - scrollNode.view.contentOffset.x) / scrollNode.view.bounds.width
-        let yLoc = (location.y - scrollNode.view.contentOffset.y) / scrollNode.view.bounds.height
-        let startY = scrollNode.view.contentOffset.y
-        let startX = scrollNode.view.contentOffset.x
+        let bounds = scrollNode.view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
 
-        let steps = 120
-        let out = scrollNode.view.zoomScale > 1
-        let from = scrollNode.view.zoomScale
-        let to = out ? scrollNode.view.zoomScale : 2
+        let startOffset = scrollNode.view.contentOffset
+        let xLoc = (location.x - startOffset.x) / bounds.width
+        let yLoc = (location.y - startOffset.y) / bounds.height
+        let startScale = scrollNode.view.zoomScale
+        let zoomOut = startScale > 1
+        let targetScale: CGFloat = zoomOut ? 1 : 2
 
-        var scales: [CGFloat] = []
-        var points: [CGPoint] = []
-
-        for i in 0...steps {
-            // set zoom scale
-            let scale: CGFloat
-            if (out && i >= steps / 2) || (!out && i < steps / 2) {
-                let step = ((pow(CGFloat(out ? steps - i : i) / (CGFloat(steps) / 2), 2) / 2) * (to - 1))
-                scale = 1 + step
-            } else {
-                let step = ((pow(CGFloat(out ? i : steps - i) / (CGFloat(steps) / 2), 2) / 2) * (to - 1))
-                scale = to - step
-            }
-            scales.append(scale)
-            // set offset
-            let point: CGPoint
-            if out {
-                let newX = startX - (1 - (scale - 1)/(from - 1)) * startX
-                point = CGPoint(x: newX, y: scrollNode.view.contentOffset.y)
-            } else {
-                let xStep = (scale - 1) * scrollNode.view.bounds.width
-                let yStep = (scale - 1) * scrollNode.view.bounds.height
-                let newX = min(max(0, 2 * xStep * xLoc - xStep / 2), xStep)
-                let newY = startY + min(max(0, 2 * yStep * yLoc - yStep / 2), yStep) + (scale - 1) * startY
-                point = CGPoint(x: newX, y: newY)
-            }
-            points.append(point)
-        }
-
-        // ~300ms animation
-        zoomTimer = Timer.scheduledTimer(
-            timeInterval: 0.3 / Double(steps),
-            target: self,
-            selector: #selector(handleZoomTimer),
-            userInfo: ZoomInfo(
-                total: steps,
-                scales: scales,
-                points: points,
-                zoomOut: out
-            ),
-            repeats: true
+        zoomAnimation = ZoomAnimationState(
+            startTime: CACurrentMediaTime(),
+            duration: 0.26,
+            startScale: startScale,
+            targetScale: targetScale,
+            startOffset: startOffset,
+            xLoc: xLoc,
+            yLoc: yLoc,
+            zoomOut: zoomOut
         )
+
+        let link = CADisplayLink(target: self, selector: #selector(handleZoomDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        zoomDisplayLink = link
     }
 
-    @objc func handleZoomTimer(_ timer: Timer) {
-        guard timer.isValid, let info = timer.userInfo as? ZoomInfo else {
-            timer.invalidate()
+    @MainActor
+    @objc private func handleZoomDisplayLink(_ displayLink: CADisplayLink) {
+        guard let state = zoomAnimation else {
+            cancelZoomAnimation()
             return
         }
-        if info.value > info.total {
-            timer.invalidate()
-            return
+
+        let elapsed = CACurrentMediaTime() - state.startTime
+        let rawProgress = min(max(elapsed / state.duration, 0), 1)
+        // Smooth cubic ease-in-out
+        let eased: CGFloat = if rawProgress < 0.5 {
+            CGFloat(4 * rawProgress * rawProgress * rawProgress)
+        } else {
+            CGFloat(1 - pow(-2 * rawProgress + 2, 3) / 2)
         }
-        let scale = info.scales[info.value]
-        let point = info.points[info.value]
-        let zoomOut = info.zoomOut
-        Task { @MainActor in
-            self.scrollNode.view.zoomScale = scale
-            self.scrollViewDidZoom(self.scrollNode.view)
-            if zoomOut {
-                self.scrollNode.view.setContentOffset(
-                    CGPoint(x: point.x, y: self.scrollNode.view.contentOffset.y),
-                    animated: false
-                )
-            } else {
-                self.scrollNode.view.setContentOffset(point, animated: false)
-            }
+
+        let scale = state.startScale + (state.targetScale - state.startScale) * eased
+        let bounds = scrollNode.view.bounds
+
+        scrollNode.view.zoomScale = scale
+        scrollViewDidZoom(scrollNode.view)
+
+        let targetOffset: CGPoint
+        if state.zoomOut {
+            let denom = max(state.startScale - 1, 0.001)
+            let progress = 1 - (scale - 1) / denom
+            let newX = state.startOffset.x * (1 - progress)
+            targetOffset = CGPoint(x: newX, y: scrollNode.view.contentOffset.y)
+        } else {
+            let xStep = (scale - 1) * bounds.width
+            let yStep = (scale - 1) * bounds.height
+            let newX = min(max(0, 2 * xStep * state.xLoc - xStep / 2), xStep)
+            let newY = state.startOffset.y + min(max(0, 2 * yStep * state.yLoc - yStep / 2), yStep) + (scale - 1) * state.startOffset.y
+            targetOffset = CGPoint(x: newX, y: newY)
         }
-        info.value += 1
+        scrollNode.view.setContentOffset(targetOffset, animated: false)
+
+        if rawProgress >= 1 {
+            cancelZoomAnimation()
+        }
     }
 }

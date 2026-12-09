@@ -918,3 +918,12 @@
 "DOMAIN_COPIED_COUNT_FORMAT" = "已复制 %d 条域名规则";
 "DOMAIN_TAB_EXACT_FORMAT" = "精确主机 (%d)";
 "DOMAIN_TAB_ROOT_FORMAT" = "主域名 (%d)";
+"LAYOUT_GRID_TITLE_BELOW" = "网格（封面下标）";
+"COVER_LOCKED_BADGE" = "已锁封面";
+"JUMP_TO_CURRENT_CHAPTER" = "定位到当前进度";
+"SEARCH_CHAPTERS" = "搜索章节";
+"SEARCH_CHAPTERS_PLACEHOLDER" = "搜索话数或章节标题...";
+"SEARCH_FAILED_SOURCES_FORMAT" = "%d 个图源超时或无响应";
+"SEARCH_SOURCE_TIMEOUT" = "请求超时（8s）";
+"SEARCH_SOURCE_FAILED" = "请求失败";
+"SEARCH_RETRY_ALL" = "全部重试";

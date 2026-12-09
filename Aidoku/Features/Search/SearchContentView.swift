@@ -18,6 +18,7 @@ struct SearchContentView: View {
     let path: NavigationCoordinator
 
     @State private var keyboardOffset: CGFloat = 0
+    @State private var showFailedSources = false
     @Namespace private var animation
 
     init(
@@ -48,7 +49,7 @@ struct SearchContentView: View {
                 )
                 .offset(y: -keyboardOffset / 2)
                 .ignoresSafeArea(.all)
-            } else if !searchText.isEmpty && viewModel.resultsIsEmpty {
+            } else if !searchText.isEmpty && viewModel.resultsIsEmpty && viewModel.failedSources.isEmpty {
                 if viewModel.isLoading {
                     ProgressView()
                         .progressViewStyle(.circular)
@@ -65,6 +66,9 @@ struct SearchContentView: View {
                         }
                     } else {
                         searchResults
+                        if !viewModel.failedSources.isEmpty {
+                            failedSourcesSection
+                        }
                     }
                 }
                 .scrollBackgroundHiddenPlease()
@@ -79,6 +83,8 @@ struct SearchContentView: View {
         .onChange(of: searchText) { newValue in
             if newValue.isEmpty {
                 viewModel.results = []
+                viewModel.failedSources = []
+                showFailedSources = false
             }
             viewModel.search(query: newValue, delay: true)
         }
@@ -198,6 +204,79 @@ struct SearchContentView: View {
                     }
                     .font(.body)
                     .textCase(nil)
+                }
+            }
+        }
+    }
+
+    var failedSourcesSection: some View {
+        Section {
+            DisclosureGroup(
+                isExpanded: Binding(
+                    get: { showFailedSources || (viewModel.resultsIsEmpty && !viewModel.isLoading) },
+                    set: { showFailedSources = $0 }
+                )
+            ) {
+                ForEach(viewModel.failedSources) { entry in
+                    let isRetrying = viewModel.retryingSourceKeys.contains(entry.source.key)
+                    HStack(spacing: 10) {
+                        SourceIconView(
+                            sourceId: entry.source.key,
+                            imageUrl: entry.source.imageUrl,
+                            iconSize: 24
+                        )
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.source.name)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Text(
+                                entry.reason == .timeout
+                                    ? NSLocalizedString("SEARCH_SOURCE_TIMEOUT")
+                                    : NSLocalizedString("SEARCH_SOURCE_FAILED")
+                            )
+                            .font(.caption)
+                            .foregroundColor(entry.reason == .timeout ? .orange : .red)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            viewModel.retrySource(entry.source)
+                        } label: {
+                            if isRetrying {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text(NSLocalizedString("RETRY"))
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isRetrying)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                    Text(
+                        String(
+                            format: NSLocalizedString("SEARCH_FAILED_SOURCES_FORMAT"),
+                            viewModel.failedSources.count
+                        )
+                    )
+                    .font(.subheadline.weight(.medium))
+
+                    Spacer()
+
+                    Button(NSLocalizedString("SEARCH_RETRY_ALL")) {
+                        viewModel.retryAllFailedSources()
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.borderless)
+                    .disabled(!viewModel.retryingSourceKeys.isEmpty)
                 }
             }
         }

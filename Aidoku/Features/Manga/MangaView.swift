@@ -25,6 +25,7 @@ struct MangaView: View {
 
     @State private var detailsLoaded = false
     @State private var descriptionExpanded = false
+    @State private var chapterSearchText = ""
 
     @State private var loadingAlert: UIAlertController?
 
@@ -59,7 +60,7 @@ struct MangaView: View {
     var body: some View {
         let list = ScrollViewReader { proxy in
             List(selection: $selectedChapters) {
-                headerView
+                headerView(proxy: proxy)
 
                 if let suggestion = viewModel.crossSourceProgressSuggestion {
                     crossSourceProgressBanner(suggestion)
@@ -78,13 +79,14 @@ struct MangaView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 } else {
-                    ForEach(viewModel.chapters.indices, id: \.self) { index in
-                        let chapter = viewModel.chapters[index]
-                        viewForChapter(chapter, index: index)
+                    let chaptersToDisplay = displayedChapters
+                    ForEach(chaptersToDisplay.indices, id: \.self) { index in
+                        let chapter = chaptersToDisplay[index]
+                        viewForChapter(chapter, index: index, totalCount: chaptersToDisplay.count)
                     }
 
                     // hide the separator if there are no chapters, or all the chapters are filtered and the other section is shown
-                    if !viewModel.chapters.isEmpty || (!(viewModel.manga.chapters?.isEmpty ?? true) && !viewModel.otherDownloadedChapters.isEmpty) {
+                    if !chaptersToDisplay.isEmpty || (!(viewModel.manga.chapters?.isEmpty ?? true) && !viewModel.otherDownloadedChapters.isEmpty) {
                         bottomSeparator
                     }
                 }
@@ -283,12 +285,38 @@ struct MangaView: View {
 }
 
 extension MangaView {
-    var headerView: some View {
+    private var displayedChapters: [AidokuRunner.Chapter] {
+        let normalizedQuery = chapterSearchText.normalizedSearchText()
+        guard !normalizedQuery.isEmpty else { return viewModel.chapters }
+        let compactQuery = normalizedQuery.compactSearchText()
+        return viewModel.chapters.filter { chapter in
+            var candidates: [String] = []
+            if let title = chapter.title, !title.isEmpty {
+                candidates.append(title)
+            }
+            if let num = chapter.chapterNumber {
+                let numStr = num.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(num)) : String(num)
+                candidates.append(numStr)
+                candidates.append("第\(numStr)话")
+                candidates.append("ch \(numStr)")
+            }
+            if let vol = chapter.volumeNumber {
+                let volStr = vol.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(vol)) : String(vol)
+                candidates.append("v\(volStr)")
+                candidates.append("第\(volStr)卷")
+            }
+            return candidates.contains {
+                $0.matchesNormalizedSearch(normalizedQuery: normalizedQuery, compactQuery: compactQuery)
+            }
+        }
+    }
+
+    func headerView(proxy: ScrollViewProxy) -> some View {
         ZStack {
             MangaDetailsHeaderView(
                 source: $viewModel.source,
                 manga: $viewModel.manga,
-                chapters: $viewModel.chapters,
+                chapters: .constant(displayedChapters),
                 nextChapter: $viewModel.nextChapter,
                 readingInProgress: $viewModel.readingInProgress,
                 allChaptersLocked: $viewModel.allChaptersLocked,
@@ -304,6 +332,8 @@ extension MangaView {
                 scanlatorFilter: $viewModel.chapterScanlatorFilter,
                 descriptionExpanded: $descriptionExpanded,
                 chapterTitleDisplayMode: $viewModel.chapterTitleDisplayMode,
+                chapterSearchText: $chapterSearchText,
+                isCoverLocked: viewModel.isCoverLocked,
                 hasOtherDownloads: !viewModel.otherDownloadedChapters.isEmpty,
                 transitionNamespace: transitionNamespace,
                 onTitlePressed: {
@@ -325,6 +355,16 @@ extension MangaView {
                 onRefreshButtonPressed: {
                     // Same action as the "..." menu's "刷新详情".
                     refreshController.refresh()
+                },
+                onJumpToCurrentChapter: viewModel.nextChapter.map { target in
+                    {
+                        if !chapterSearchText.isEmpty {
+                            chapterSearchText = ""
+                        }
+                        withAnimation {
+                            proxy.scrollTo(target.key, anchor: .center)
+                        }
+                    }
                 }
             )
             .environmentObject(path)
@@ -389,8 +429,14 @@ extension MangaView {
     }
 
     @ViewBuilder
-    func viewForChapter(_ chapter: AidokuRunner.Chapter, index: Int, secondSection: Bool = false) -> some View {
-        let last = index == (secondSection ? viewModel.otherDownloadedChapters : viewModel.chapters).count - 1
+    func viewForChapter(
+        _ chapter: AidokuRunner.Chapter,
+        index: Int,
+        secondSection: Bool = false,
+        totalCount: Int? = nil
+    ) -> some View {
+        let count = totalCount ?? (secondSection ? viewModel.otherDownloadedChapters : viewModel.chapters).count
+        let last = index == count - 1
         let downloadStatus = viewModel.downloadStatus[chapter.key, default: .none]
         let downloaded = downloadStatus == .finished
         let locked = chapter.locked && !downloaded

@@ -964,3 +964,12 @@
 "DOMAIN_COPIED_COUNT_FORMAT" = "Copied %d entries to clipboard";
 "DOMAIN_TAB_EXACT_FORMAT" = "Exact Hosts (%d)";
 "DOMAIN_TAB_ROOT_FORMAT" = "Root Domains (%d)";
+"LAYOUT_GRID_TITLE_BELOW" = "Grid (Title Below)";
+"COVER_LOCKED_BADGE" = "Cover Locked";
+"JUMP_TO_CURRENT_CHAPTER" = "Jump to Current Progress";
+"SEARCH_CHAPTERS" = "Search Chapters";
+"SEARCH_CHAPTERS_PLACEHOLDER" = "Search chapter number or title...";
+"SEARCH_FAILED_SOURCES_FORMAT" = "%d sources timed out or failed";
+"SEARCH_SOURCE_TIMEOUT" = "Timed out (8s)";
+"SEARCH_SOURCE_FAILED" = "Request failed";
+"SEARCH_RETRY_ALL" = "Retry All";

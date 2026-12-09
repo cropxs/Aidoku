@@ -35,7 +35,9 @@ struct MangaDetailsHeaderView: View {
     @Binding var descriptionExpanded: Bool
 
     @Binding var chapterTitleDisplayMode: ChapterTitleDisplayMode
+    @Binding var chapterSearchText: String
 
+    var isCoverLocked: Bool
     var hasOtherDownloads: Bool
     var transitionNamespace: Namespace.ID
     var onTitlePressed: (() -> Void)?
@@ -43,7 +45,9 @@ struct MangaDetailsHeaderView: View {
     var onReadButtonPressed: (() -> Void)?
     /// Same refresh as the "..." menu's "刷新详情" item.
     var onRefreshButtonPressed: (() -> Void)?
+    var onJumpToCurrentChapter: (() -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var path: NavigationCoordinator
 
     @State private var readButtonText = NSLocalizedString("LOADING_ELLIPSIS")
@@ -76,12 +80,15 @@ struct MangaDetailsHeaderView: View {
         scanlatorFilter: Binding<[String]>,
         descriptionExpanded: Binding<Bool>,
         chapterTitleDisplayMode: Binding<ChapterTitleDisplayMode>,
+        chapterSearchText: Binding<String> = .constant(""),
+        isCoverLocked: Bool = false,
         hasOtherDownloads: Bool,
         transitionNamespace: Namespace.ID,
         onTitlePressed: (() -> Void)? = nil,
         onTrackerButtonPressed: (() -> Void)? = nil,
         onReadButtonPressed: (() -> Void)? = nil,
-        onRefreshButtonPressed: (() -> Void)? = nil
+        onRefreshButtonPressed: (() -> Void)? = nil,
+        onJumpToCurrentChapter: (() -> Void)? = nil
     ) {
         self._source = source
         self._manga = manga
@@ -101,12 +108,15 @@ struct MangaDetailsHeaderView: View {
         self._scanlatorFilter = scanlatorFilter
         self._descriptionExpanded = descriptionExpanded
         self._chapterTitleDisplayMode = chapterTitleDisplayMode
+        self._chapterSearchText = chapterSearchText
+        self.isCoverLocked = isCoverLocked
         self.hasOtherDownloads = hasOtherDownloads
         self.transitionNamespace = transitionNamespace
         self.onTitlePressed = onTitlePressed
         self.onTrackerButtonPressed = onTrackerButtonPressed
         self.onReadButtonPressed = onReadButtonPressed
         self.onRefreshButtonPressed = onRefreshButtonPressed
+        self.onJumpToCurrentChapter = onJumpToCurrentChapter
 
         self._isTracking = State(initialValue: TrackerManager.shared.isTracking(
             mangaId: manga.wrappedValue.identifier
@@ -233,6 +243,8 @@ struct MangaDetailsHeaderView: View {
                     langFilter: $langFilter,
                     scanlatorFilter: $scanlatorFilter,
                     displayMode: $chapterTitleDisplayMode,
+                    searchText: $chapterSearchText,
+                    onJumpToCurrentChapter: onJumpToCurrentChapter,
                     mangaId: manga.identifier
                 )
                 .padding(.horizontal, 20)
@@ -242,6 +254,36 @@ struct MangaDetailsHeaderView: View {
             // separator
             if !chapters.isEmpty {
                 ListDivider()
+            }
+        }
+        .background(alignment: .top) {
+            if let cover = manga.cover, !cover.isEmpty {
+                MangaCoverView(
+                    source: source,
+                    coverImage: cover,
+                    width: 260,
+                    height: 260
+                )
+                .id("backdrop-\(cover)")
+                .scaledToFill()
+                .frame(maxWidth: .infinity)
+                .frame(height: 255)
+                .blur(radius: 26, opaque: true)
+                .saturation(1.25)
+                .opacity(colorScheme == .dark ? 0.34 : 0.22)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(0.65), location: 0.55),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .clipped()
+                .allowsHitTesting(false)
             }
         }
         .animation(.default, value: animationTrigger)
@@ -278,7 +320,11 @@ struct MangaDetailsHeaderView: View {
 
     @ViewBuilder
     var labelsView: some View {
-        if manga.status != .unknown || (manga.contentRating != .unknown && manga.contentRating != .safe) || (bookmarked && source != nil) {
+        if manga.status != .unknown
+            || (manga.contentRating != .unknown && manga.contentRating != .safe)
+            || (bookmarked && source != nil)
+            || (bookmarked && isCoverLocked)
+        {
             HStack(spacing: 6) {
                 if manga.status != .unknown {
                     LabelView(text: manga.status.title)
@@ -297,10 +343,17 @@ struct MangaDetailsHeaderView: View {
                         background: Color(red: 0.25, green: 0.55, blue: 1).opacity(0.3)
                     )
                 }
+                if bookmarked && isCoverLocked {
+                    LabelView(
+                        text: NSLocalizedString("COVER_LOCKED_BADGE"),
+                        background: .orange.opacity(0.28)
+                    )
+                }
             }
             .padding(.bottom, 8)
             .animation(.default, value: manga.status)
             .animation(.default, value: bookmarked)
+            .animation(.default, value: isCoverLocked)
         }
     }
 
