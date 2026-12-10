@@ -41,7 +41,7 @@ struct DownsampleProcessor: ImageProcessing {
         let scale = min(scaleHor, scaleVert)
 
         if scale >= 1 {
-            return image.byPreparingForDisplay() ?? image
+            return image.preparingForDisplay() ?? image
         }
 
         let targetSize = CGSize(
@@ -56,6 +56,6 @@ struct DownsampleProcessor: ImageProcessing {
         let rendered = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
-        return rendered.byPreparingForDisplay() ?? rendered
+        return rendered.preparingForDisplay() ?? rendered
     }
 }

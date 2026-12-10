@@ -157,6 +157,7 @@ class LibraryViewModel {
         currentCategory?.isEmpty ?? false
     }
     private(set) var actuallyEmpty = true
+    var lockedCoverKeys: Set<String> = []
 
     init() {
         let filtersData = AppSettings.library.filtersData.get()
@@ -171,7 +172,6 @@ class LibraryViewModel {
 
 extension LibraryViewModel {
     nonisolated static let manualPinnedKeysDefaultsKey = "Library.manualPinnedMangaKeys"
-    var lockedCoverKeys: Set<String> = []
 
     nonisolated static func manualPinKey(for mangaId: MangaIdentifier) -> String {
         "\(mangaId.sourceKey)::\(mangaId.mangaKey)"

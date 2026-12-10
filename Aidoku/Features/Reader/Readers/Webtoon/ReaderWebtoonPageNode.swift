@@ -516,9 +516,9 @@ extension ReaderWebtoonPageNode {
             let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
                 rawImage.draw(in: CGRect(origin: .zero, size: targetSize))
             }
-            return rendered.byPreparingForDisplay() ?? rendered
+            return rendered.preparingForDisplay() ?? rendered
         }
-        return rawImage.byPreparingForDisplay() ?? rawImage
+        return rawImage.preparingForDisplay() ?? rawImage
     }
 
     private func loadImage(url: URL, context: PageContext?) async {
