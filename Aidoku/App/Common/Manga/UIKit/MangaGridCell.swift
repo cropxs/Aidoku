@@ -492,7 +492,7 @@ extension MangaGridCell {
         }
     }
 
-    private func applyLoadedContainer(_ container: ImageContainer, originalUrl: String, animate: Bool) {
+    private func applyLoadedContainer(_ container: Nuke.ImageContainer, originalUrl: String, animate: Bool) {
         imageView.stopAnimatingGIF()
         if animate {
             UIView.transition(with: imageView, duration: 0.2, options: .transitionCrossDissolve) {

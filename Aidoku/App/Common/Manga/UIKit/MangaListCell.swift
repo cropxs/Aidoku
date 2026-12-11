@@ -403,7 +403,7 @@ extension MangaListCell {
         }
     }
 
-    private func applyLoadedContainer(_ container: ImageContainer, originalUrl: String, animate: Bool) {
+    private func applyLoadedContainer(_ container: Nuke.ImageContainer, originalUrl: String, animate: Bool) {
         coverImageView.stopAnimatingGIF()
         if animate {
             UIView.transition(
