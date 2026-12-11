@@ -139,7 +139,6 @@ struct MangaDetailsHeaderView: View {
                             width: Self.coverWidth,
                             height: Self.coverWidth * 3/2
                         )
-                        .id(manga.cover ?? "")
                     }
                     .buttonStyle(DarkOverlayButtonStyle())
                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -264,7 +263,6 @@ struct MangaDetailsHeaderView: View {
                     width: 260,
                     height: 260
                 )
-                .id("backdrop-\(cover)")
                 .scaledToFill()
                 .frame(maxWidth: .infinity)
                 .frame(height: 255)

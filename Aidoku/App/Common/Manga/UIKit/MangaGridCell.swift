@@ -80,7 +80,12 @@ class MangaGridCell: UICollectionViewCell {
 
     private var coverBottomConstraint: NSLayoutConstraint?
 
+    private static let placeholderImage = UIImage(named: "MangaPlaceholder")
+
     private var url: String?
+    private var requestedOriginalUrl: String?
+    private var loadedOriginalUrl: String?
+    private var hasLoadedCover = false
     private var imageTask: ImageTask?
     private var retryTask: Task<Void, Never>?
     var isEditing = false
@@ -293,7 +298,12 @@ class MangaGridCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        imageView.image = UIImage(named: "MangaPlaceholder")
+        imageView.stopAnimatingGIF()
+        imageView.image = Self.placeholderImage
+        url = nil
+        requestedOriginalUrl = nil
+        loadedOriginalUrl = nil
+        hasLoadedCover = false
         imageTask?.cancel()
         imageTask = nil
         retryTask?.cancel()
@@ -357,51 +367,93 @@ extension MangaGridCell {
     }
 
     private func loadImage(url: URL?, retryCount: Int) async {
-        guard let url else { return }
-
-        if retryCount == 0 {
+        guard let url else {
+            if hasLoadedCover || imageView.image !== Self.placeholderImage {
+                imageView.stopAnimatingGIF()
+                imageView.image = Self.placeholderImage
+            }
+            self.url = nil
+            requestedOriginalUrl = nil
+            loadedOriginalUrl = nil
+            hasLoadedCover = false
+            imageTask?.cancel()
+            imageTask = nil
             retryTask?.cancel()
             retryTask = nil
-            if let imageTask, imageTask.state == .running {
+            return
+        }
+
+        let targetUrlString = url.absoluteString
+
+        if retryCount == 0 {
+            // Skip redundant reloads when this exact cover is already displayed (prevents flicker on reconfigure)
+            if hasLoadedCover, loadedOriginalUrl == targetUrlString, imageView.image != nil {
                 return
+            }
+            retryTask?.cancel()
+            retryTask = nil
+            if requestedOriginalUrl == targetUrlString, let imageTask, imageTask.state == .running {
+                return
+            }
+            if requestedOriginalUrl != targetUrlString {
+                imageTask?.cancel()
+                imageTask = nil
             }
         }
 
+        requestedOriginalUrl = targetUrlString
         let currentIdentifier = identifier
-        self.imageView.stopAnimatingGIF()
 
         let source: AidokuRunner.Source? = if let sourceKey = identifier?.sourceKey {
             await SourceManager.shared.source(for: sourceKey)
         } else {
             nil
         }
+        guard requestedOriginalUrl == targetUrlString, identifier == currentIdentifier else { return }
 
-        var urlRequest = URLRequest(url: url)
-        var cached = ImagePipeline.shared.cache.containsCachedImage(for: .init(urlRequest: urlRequest))
-
-        if !cached {
-            if let fileUrl = url.toAidokuFileUrl() {
-                urlRequest = URLRequest(url: fileUrl)
-            } else if let source {
-                urlRequest = await source.getModifiedImageRequest(url: url, context: nil)
-            }
-        }
-
-        self.url = (urlRequest.url ?? url).absoluteString
-
-        var processors: [ImageProcessing] = [DownsampleProcessor(width: bounds.width)]
+        let rawWidth = coverContainerView.bounds.width > 0 ? coverContainerView.bounds.width : bounds.width
+        let targetWidth = ceil(rawWidth > 0 ? rawWidth : 160)
+        var processors: [ImageProcessing] = [DownsampleProcessor(width: targetWidth)]
         if let source, source.features.processesCovers {
             processors.append(CoverInterceptorProcessor(source: source))
         }
+        let processesCovers = source?.features.processesCovers ?? false
+
+        let fileUrl = url.toAidokuFileUrl()
+        let directUrl = fileUrl ?? url
+        let directRequest = ImageRequest(
+            urlRequest: URLRequest(url: directUrl),
+            processors: processors,
+            userInfo: [.processesKey: processesCovers]
+        )
+
+        if let cachedContainer = ImagePipeline.shared.cache.cachedImage(for: directRequest, caches: [.memory]) {
+            self.url = directUrl.absoluteString
+            applyLoadedContainer(cachedContainer, originalUrl: targetUrlString, animate: false)
+            return
+        }
+
+        var urlRequest = URLRequest(url: directUrl)
+        let hasDiskCache = ImagePipeline.shared.cache.containsData(for: directRequest)
+        if !hasDiskCache, fileUrl == nil, !directUrl.isFileURL, let source {
+            urlRequest = await source.getModifiedImageRequest(url: directUrl, context: nil)
+            guard requestedOriginalUrl == targetUrlString, identifier == currentIdentifier else { return }
+        }
+
+        self.url = (urlRequest.url ?? directUrl).absoluteString
 
         let request = ImageRequest(
             urlRequest: urlRequest,
             processors: processors,
-            userInfo: [.processesKey: source?.features.processesCovers ?? false]
+            userInfo: [.processesKey: processesCovers]
         )
 
-        cached = cached || ImagePipeline.shared.cache.containsCachedImage(for: request)
+        if let cachedContainer = ImagePipeline.shared.cache.cachedImage(for: request, caches: [.memory]) {
+            applyLoadedContainer(cachedContainer, originalUrl: targetUrlString, animate: false)
+            return
+        }
 
+        imageTask?.cancel()
         imageTask = ImagePipeline.shared.loadImage(with: request) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -410,16 +462,13 @@ extension MangaGridCell {
                         return
                     }
                     Task { @MainActor in
-                        if cached {
-                            self.imageView.image = response.image
-                        } else {
-                            UIView.transition(with: self.imageView, duration: 0.3, options: .transitionCrossDissolve) {
-                                self.imageView.image = response.image
-                            }
-                        }
-                        if response.container.type == .gif, let data = response.container.data {
-                            self.imageView.animate(withGIFData: data)
-                        }
+                        guard self.requestedOriginalUrl == targetUrlString else { return }
+                        let shouldAnimate = !self.hasLoadedCover && response.cacheType == nil
+                        self.applyLoadedContainer(
+                            response.container,
+                            originalUrl: targetUrlString,
+                            animate: shouldAnimate
+                        )
                     }
                 case .failure(let error):
                     imageTask = nil
@@ -441,5 +490,21 @@ extension MangaGridCell {
                     }
             }
         }
+    }
+
+    private func applyLoadedContainer(_ container: ImageContainer, originalUrl: String, animate: Bool) {
+        imageView.stopAnimatingGIF()
+        if animate {
+            UIView.transition(with: imageView, duration: 0.2, options: .transitionCrossDissolve) {
+                self.imageView.image = container.image
+            }
+        } else {
+            imageView.image = container.image
+        }
+        if container.type == .gif, let data = container.data {
+            imageView.animate(withGIFData: data)
+        }
+        loadedOriginalUrl = originalUrl
+        hasLoadedCover = true
     }
 }

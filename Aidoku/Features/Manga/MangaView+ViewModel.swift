@@ -98,6 +98,9 @@ extension MangaView.ViewModel {
                     guard let self else { return }
                     await self.loadBookmarked()
                     await self.checkForCategories()
+                    if self.bookmarked, !self.isRefreshing {
+                        await self.reloadChaptersFromDatabase()
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -367,6 +370,27 @@ extension MangaView.ViewModel {
     }
 
     func refreshReadButtonState() {
+        updateReadButton()
+    }
+
+    func reloadChaptersFromDatabase() async {
+        let mangaId = manga.identifier
+        let dbChapters = await CoreDataManager.shared.container.performBackgroundTask { @Sendable context in
+            CoreDataManager.shared.getChapters(
+                mangaId: mangaId,
+                context: context
+            ).map {
+                $0.toNewChapter()
+            }
+        }
+        guard !dbChapters.isEmpty || !(manga.chapters?.isEmpty ?? true) else { return }
+        guard dbChapters != manga.chapters else { return }
+        var updatedManga = manga
+        updatedManga.chapters = dbChapters
+        manga = updatedManga
+        chapters = filteredChapters()
+        await fetchDownloadedChapters()
+        await loadDownloadStatus()
         updateReadButton()
     }
 

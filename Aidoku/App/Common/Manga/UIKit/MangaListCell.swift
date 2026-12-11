@@ -11,8 +11,14 @@ import Nuke
 import UIKit
 
 class MangaListCell: UICollectionViewCell {
+    private static let placeholderImage = UIImage(named: "MangaPlaceholder")
+    private static let coverDownsampleWidth: CGFloat = 80
+
     private var identifier: MangaIdentifier?
     private var url: String?
+    private var requestedOriginalUrl: String?
+    private var loadedOriginalUrl: String?
+    private var hasLoadedCover = false
     private var imageTask: ImageTask?
     private var retryTask: Task<Void, Never>?
 
@@ -160,7 +166,12 @@ class MangaListCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        coverImageView.image = UIImage(named: "MangaPlaceholder")
+        coverImageView.stopAnimatingGIF()
+        coverImageView.image = Self.placeholderImage
+        url = nil
+        requestedOriginalUrl = nil
+        loadedOriginalUrl = nil
+        hasLoadedCover = false
         imageTask?.cancel()
         imageTask = nil
         retryTask?.cancel()
@@ -270,51 +281,90 @@ extension MangaListCell {
 
 extension MangaListCell {
     private func loadImage(url: URL?, retryCount: Int = 0) async {
-        guard let url else { return }
-
-        if retryCount == 0 {
+        guard let url else {
+            if hasLoadedCover || coverImageView.image !== Self.placeholderImage {
+                coverImageView.stopAnimatingGIF()
+                coverImageView.image = Self.placeholderImage
+            }
+            self.url = nil
+            requestedOriginalUrl = nil
+            loadedOriginalUrl = nil
+            hasLoadedCover = false
+            imageTask?.cancel()
+            imageTask = nil
             retryTask?.cancel()
             retryTask = nil
-            if let imageTask, imageTask.state == .running {
+            return
+        }
+
+        let targetUrlString = url.absoluteString
+
+        if retryCount == 0 {
+            if hasLoadedCover, loadedOriginalUrl == targetUrlString, coverImageView.image != nil {
                 return
+            }
+            retryTask?.cancel()
+            retryTask = nil
+            if requestedOriginalUrl == targetUrlString, let imageTask, imageTask.state == .running {
+                return
+            }
+            if requestedOriginalUrl != targetUrlString {
+                imageTask?.cancel()
+                imageTask = nil
             }
         }
 
+        requestedOriginalUrl = targetUrlString
         let currentIdentifier = identifier
-        self.coverImageView.stopAnimatingGIF()
 
         let source: AidokuRunner.Source? = if let sourceKey = identifier?.sourceKey {
             await SourceManager.shared.source(for: sourceKey)
         } else {
             nil
         }
+        guard requestedOriginalUrl == targetUrlString, identifier == currentIdentifier else { return }
 
-        var urlRequest = URLRequest(url: url)
-        var cached = ImagePipeline.shared.cache.containsCachedImage(for: .init(urlRequest: urlRequest))
-
-        if !cached {
-            if let fileUrl = url.toAidokuFileUrl() {
-                urlRequest = URLRequest(url: fileUrl)
-            } else if let source {
-                urlRequest = await source.getModifiedImageRequest(url: url, context: nil)
-            }
-        }
-
-        self.url = (urlRequest.url ?? url).absoluteString
-
-        var processors: [ImageProcessing] = [DownsampleProcessor(width: bounds.width)]
+        var processors: [ImageProcessing] = [DownsampleProcessor(width: Self.coverDownsampleWidth)]
         if let source, source.features.processesCovers {
             processors.append(CoverInterceptorProcessor(source: source))
         }
+        let processesCovers = source?.features.processesCovers ?? false
+
+        let fileUrl = url.toAidokuFileUrl()
+        let directUrl = fileUrl ?? url
+        let directRequest = ImageRequest(
+            urlRequest: URLRequest(url: directUrl),
+            processors: processors,
+            userInfo: [.processesKey: processesCovers]
+        )
+
+        if let cachedContainer = ImagePipeline.shared.cache.cachedImage(for: directRequest, caches: [.memory]) {
+            self.url = directUrl.absoluteString
+            applyLoadedContainer(cachedContainer, originalUrl: targetUrlString, animate: false)
+            return
+        }
+
+        var urlRequest = URLRequest(url: directUrl)
+        let hasDiskCache = ImagePipeline.shared.cache.containsData(for: directRequest)
+        if !hasDiskCache, fileUrl == nil, !directUrl.isFileURL, let source {
+            urlRequest = await source.getModifiedImageRequest(url: directUrl, context: nil)
+            guard requestedOriginalUrl == targetUrlString, identifier == currentIdentifier else { return }
+        }
+
+        self.url = (urlRequest.url ?? directUrl).absoluteString
 
         let request = ImageRequest(
             urlRequest: urlRequest,
             processors: processors,
-            userInfo: [.processesKey: source?.features.processesCovers ?? false]
+            userInfo: [.processesKey: processesCovers]
         )
 
-        cached = cached || ImagePipeline.shared.cache.containsCachedImage(for: request)
+        if let cachedContainer = ImagePipeline.shared.cache.cachedImage(for: request, caches: [.memory]) {
+            applyLoadedContainer(cachedContainer, originalUrl: targetUrlString, animate: false)
+            return
+        }
 
+        imageTask?.cancel()
         imageTask = ImagePipeline.shared.loadImage(with: request) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -323,20 +373,13 @@ extension MangaListCell {
                         return
                     }
                     Task { @MainActor in
-                        if cached {
-                            self.coverImageView.image = response.image
-                        } else {
-                            UIView.transition(
-                                with: self.coverImageView,
-                                duration: CATransaction.animationDuration(),
-                                options: .transitionCrossDissolve
-                            ) {
-                                self.coverImageView.image = response.image
-                            }
-                        }
-                        if response.container.type == .gif, let data = response.container.data {
-                            self.coverImageView.animate(withGIFData: data)
-                        }
+                        guard self.requestedOriginalUrl == targetUrlString else { return }
+                        let shouldAnimate = !self.hasLoadedCover && response.cacheType == nil
+                        self.applyLoadedContainer(
+                            response.container,
+                            originalUrl: targetUrlString,
+                            animate: shouldAnimate
+                        )
                     }
                 case .failure(let error):
                     imageTask = nil
@@ -358,6 +401,26 @@ extension MangaListCell {
                     }
             }
         }
+    }
+
+    private func applyLoadedContainer(_ container: ImageContainer, originalUrl: String, animate: Bool) {
+        coverImageView.stopAnimatingGIF()
+        if animate {
+            UIView.transition(
+                with: coverImageView,
+                duration: 0.2,
+                options: .transitionCrossDissolve
+            ) {
+                self.coverImageView.image = container.image
+            }
+        } else {
+            coverImageView.image = container.image
+        }
+        if container.type == .gif, let data = container.data {
+            coverImageView.animate(withGIFData: data)
+        }
+        loadedOriginalUrl = originalUrl
+        hasLoadedCover = true
     }
 }
 

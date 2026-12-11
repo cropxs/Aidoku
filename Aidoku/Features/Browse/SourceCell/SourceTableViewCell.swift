@@ -36,7 +36,11 @@ class SourceTableViewCell: UITableViewCell {
     private let warningButton = UIButton()
     let getButton = GetButtonView()
 
+    private static let placeholderImage = UIImage(named: "MangaPlaceholder")
+
     private var imageTask: ImageTask?
+    private var loadedIconUrl: String?
+    private var hasLoadedIcon = false
 
     var buttonTitle: String? {
         get {
@@ -158,8 +162,11 @@ class SourceTableViewCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         imageTask?.cancel()
+        imageTask = nil
         info = nil
-        iconView.image = UIImage(named: "MangaPlaceholder")
+        loadedIconUrl = nil
+        hasLoadedIcon = false
+        iconView.image = Self.placeholderImage
     }
 
     override func setEditing(_ editing: Bool, animated: Bool) {
@@ -190,14 +197,16 @@ class SourceTableViewCell: UITableViewCell {
         accessoryType = info.disabled || section == .updates ? .none : .disclosureIndicator
         selectionStyle = info.disabled || section == .updates ? .none : .default
 
-        imageTask?.cancel()
-
         // load icon
         if let iconUrl = info.iconUrl {
             Task {
                 await loadIcon(url: iconUrl)
             }
         } else {
+            imageTask?.cancel()
+            imageTask = nil
+            loadedIconUrl = nil
+            hasLoadedIcon = false
             switch info.sourceId {
                 case LocalSourceRunner.sourceKey:
                     iconView.image = UIImage.local
@@ -208,30 +217,44 @@ class SourceTableViewCell: UITableViewCell {
                 case let x where x.hasPrefix(SuwayomiSourceRunner.sourceKeyPrefix):
                     iconView.image = UIImage.suwayomi
                 default:
-                    break
+                    iconView.image = Self.placeholderImage
             }
         }
     }
 
     private func loadIcon(url: URL) async {
+        let targetUrl = url.absoluteString
+        if hasLoadedIcon, loadedIconUrl == targetUrl, iconView.image != nil {
+            return
+        }
+
+        imageTask?.cancel()
         let request = ImageRequest(
             url: url,
-            processors: [DownsampleProcessor(width: bounds.width)]
+            processors: [DownsampleProcessor(width: ceil(iconSize))]
         )
-        let wasCached = ImagePipeline.shared.cache.containsCachedImage(for: request)
+        if let cached = ImagePipeline.shared.cache.cachedImage(for: request, caches: [.memory]) {
+            iconView.image = cached.image
+            loadedIconUrl = targetUrl
+            hasLoadedIcon = true
+            return
+        }
 
         imageTask = ImagePipeline.shared.loadImage(with: request) { [weak self] result in
             guard let self else { return }
             switch result {
                 case .success(let response):
                     Task { @MainActor in
-                        if wasCached {
-                            self.iconView.image = response.image
-                        } else {
-                            UIView.transition(with: self.iconView, duration: 0.3, options: .transitionCrossDissolve) {
+                        guard self.info?.iconUrl?.absoluteString == targetUrl else { return }
+                        if !self.hasLoadedIcon && response.cacheType == nil {
+                            UIView.transition(with: self.iconView, duration: 0.2, options: .transitionCrossDissolve) {
                                 self.iconView.image = response.image
                             }
+                        } else {
+                            self.iconView.image = response.image
                         }
+                        self.loadedIconUrl = targetUrl
+                        self.hasLoadedIcon = true
                     }
                 case .failure:
                     imageTask = nil

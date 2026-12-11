@@ -35,6 +35,7 @@ struct DownsampleProcessor: ImageProcessing {
 
     func process(_ image: PlatformImage) -> PlatformImage? {
         guard image.size.width > 0, image.size.height > 0 else { return image }
+        guard size.width > 0, size.height > 0 else { return image.preparingForDisplay() ?? image }
 
         let scaleHor = size.width / image.size.width
         let scaleVert = size.height / image.size.height
