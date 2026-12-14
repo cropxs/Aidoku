@@ -22,8 +22,16 @@ class GIFImageNode: ASControlNode {
 
     var image: UIImage? {
         didSet {
-            Task { @MainActor in
-                imageView?.image = image
+            let expectedImage = image
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    imageView?.image = expectedImage
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self, self.image === expectedImage else { return }
+                    self.imageView?.image = expectedImage
+                }
             }
         }
     }
@@ -75,12 +83,20 @@ class GIFImageNode: ASControlNode {
     }
 
     func reset() {
-        image = nil
         animatedData = nil
+        image = nil
 
-        Task { @MainActor [weak imageView] in
-            imageView?.stopAnimatingGIF()
-            imageView?.image = nil
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                imageView?.stopAnimatingGIF()
+                imageView?.image = nil
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self, self.image == nil else { return }
+                self.imageView?.stopAnimatingGIF()
+                self.imageView?.image = nil
+            }
         }
     }
 

@@ -94,6 +94,8 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     private var displayedImageIdentifier: ObjectIdentifier?
     private var hasConfiguredContextMenu = false
     private var lastLaidOutRatio: CGFloat?
+    private var isImageLaidOut = false
+    private var needsDeferredDisplayTransition = false
 
     private var pageLoadTask: Task<Void, Never>?
     private var imageTask: ImageTask?
@@ -175,7 +177,7 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         self.pillarboxLayoutState = pillarboxLayoutState
         let cachedRatio = ReaderWebtoonPageRatioCache.shared.ratio(for: page.key)
         self.ratio = cachedRatio
-        self.lastLaidOutRatio = cachedRatio
+        self.lastLaidOutRatio = nil
         super.init()
 
         automaticallyManagesSubnodes = true
@@ -206,6 +208,19 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
     override func layout() {
         super.layout()
+
+        if needsDeferredDisplayTransition, pageWidth > 0, (image != nil || text != nil) {
+            needsDeferredDisplayTransition = false
+            transition()
+        } else if
+            image != nil,
+            imageNode.supernode === self,
+            !imageNode.bounds.isEmpty,
+            imageNode.alpha < 1
+        {
+            imageNode.alpha = 1
+            isImageLaidOut = true
+        }
 
         if needsDictionaryOverlayRender {
             renderDictionaryOverlaysIfNeeded()
@@ -257,6 +272,15 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     }
 
     override func animateLayoutTransition(_ context: ASContextTransitioning) {
+        let targetImageFrame = context.finalFrame(for: self.imageNode)
+        let targetTextFrame = context.finalFrame(for: self.textNode)
+        if !targetImageFrame.isEmpty {
+            self.imageNode.frame = targetImageFrame
+        }
+        if !targetTextFrame.isEmpty {
+            self.textNode.frame = targetTextFrame
+        }
+
         UIView.animate(
             withDuration: 0.16,
             delay: 0,
@@ -278,6 +302,12 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
             guard let self = self else { return }
             self.imageNode.frame = context.finalFrame(for: self.imageNode)
             self.textNode.frame = context.finalFrame(for: self.textNode)
+            if self.image != nil {
+                self.imageNode.alpha = 1
+                self.isImageLaidOut = self.imageNode.supernode === self && !self.imageNode.bounds.isEmpty
+            } else if self.text != nil {
+                self.textNode.alpha = 1
+            }
             if let delegate = self.delegate {
                 Task { @MainActor in
                     delegate.zoomView.adjustContentSize()
@@ -502,23 +532,40 @@ extension ReaderWebtoonPageNode {
         displayScale: CGFloat
     ) -> UIImage {
         guard !isGIF, rawImage.size.width > 0, rawImage.size.height > 0 else { return rawImage }
-        // Cap only genuinely oversized textures to prevent GPU upload hitches while preserving zoom sharpness
-        let maxPointWidth = max(pageWidth * 2.2, 1400)
-        if pageWidth > 0, rawImage.size.width > maxPointWidth {
-            let scale = maxPointWidth / rawImage.size.width
-            let targetSize = CGSize(
-                width: max(1, round(rawImage.size.width * scale)),
-                height: max(1, round(rawImage.size.height * scale))
+
+        // Measure true oriented pixel dimensions (UIImage.size is in points; Nuke decodes at scale = 1).
+        let imageScale = max(rawImage.scale, 1)
+        let pixelWidth = rawImage.size.width * imageScale
+        let pixelHeight = rawImage.size.height * imageScale
+        guard pixelWidth > 0, pixelHeight > 0 else { return rawImage }
+
+        // Strictly downscale only genuinely oversized textures (never upscale!) and stay within Metal GPU limits.
+        let maxPixelWidth = pageWidth > 0 ? max(ceil(pageWidth * displayScale * 2), 1800) : 2400
+        let maxPixelHeight: CGFloat = 8192
+        let downscale = min(maxPixelWidth / pixelWidth, maxPixelHeight / pixelHeight)
+
+        if downscale < 1 {
+            let targetPixelSize = CGSize(
+                width: max(1, floor(pixelWidth * downscale)),
+                height: max(1, floor(pixelHeight * downscale))
             )
             let format = UIGraphicsImageRendererFormat()
-            format.scale = displayScale
+            format.scale = 1
             format.opaque = false
-            let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
-                rawImage.draw(in: CGRect(origin: .zero, size: targetSize))
+            let rendered = UIGraphicsImageRenderer(size: targetPixelSize, format: format).image { _ in
+                rawImage.draw(in: CGRect(origin: .zero, size: targetPixelSize))
             }
-            return rendered.preparingForDisplay() ?? rendered
+            if rendered.cgImage != nil {
+                return rendered.preparingForDisplay() ?? rendered
+            }
+            return rawImage
         }
-        return rawImage.preparingForDisplay() ?? rawImage
+
+        // Pre-decode moderately sized images off-main to avoid GPU upload hitches without spiking RAM.
+        if pixelWidth * pixelHeight <= 16_000_000 {
+            return rawImage.preparingForDisplay() ?? rawImage
+        }
+        return rawImage
     }
 
     private func loadImage(url: URL, context: PageContext?) async {
@@ -573,13 +620,16 @@ extension ReaderWebtoonPageNode {
                         displayScale: displayScale
                     )
                 }.value
-                guard !Task.isCancelled else { return }
-                image = prepared
-                if isGIF, let data = response.container.data {
-                    imageNode.animate(withGIFData: data)
-                }
-                if isNodeLoaded {
-                    displayPage()
+                let gifData = isGIF ? response.container.data : nil
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    self.image = prepared
+                    if let gifData {
+                        self.imageNode.animate(withGIFData: gifData)
+                    }
+                    if self.isNodeLoaded {
+                        self.displayPage()
+                    }
                 }
                 return
             } catch {
@@ -598,12 +648,17 @@ extension ReaderWebtoonPageNode {
                                 guard !Task.isCancelled else { return }
 
                                 if let result {
-                                    self.image = result.image
-                                    if result.type == .gif, let data = result.data {
-                                        self.imageNode.animate(withGIFData: data)
-                                    }
-                                    if self.isNodeLoaded {
-                                        self.displayPage()
+                                    let resultImage = result.image
+                                    let gifData = result.type == .gif ? result.data : nil
+                                    await MainActor.run {
+                                        guard !Task.isCancelled else { return }
+                                        self.image = resultImage
+                                        if let gifData {
+                                            self.imageNode.animate(withGIFData: gifData)
+                                        }
+                                        if self.isNodeLoaded {
+                                            self.displayPage()
+                                        }
                                     }
                                     return
                                 }
@@ -715,7 +770,12 @@ extension ReaderWebtoonPageNode {
 
         if let image {
             let imageId = ObjectIdentifier(image)
-            let alreadyDisplayed = displayedImageIdentifier == imageId && imageNode.alpha >= 0.99
+            let isMountedWithSize = isImageLaidOut
+                && imageNode.supernode === self
+                && !imageNode.bounds.isEmpty
+            let alreadyDisplayed = displayedImageIdentifier == imageId
+                && isMountedWithSize
+                && imageNode.alpha >= 0.99
             progressNode.isHidden = true
             retryButtonNode.isHidden = true
             retryButtonNode.isUserInteractionEnabled = false
@@ -768,11 +828,17 @@ extension ReaderWebtoonPageNode {
         imageNode.reset()
         image = nil
         displayedImageIdentifier = nil
+        isImageLaidOut = false
+        needsDeferredDisplayTransition = false
     }
 
     private func transition(forceLayout: Bool = false) {
         let width = pageWidth
-        guard width > 0 else { return }
+        guard width > 0 else {
+            needsDeferredDisplayTransition = true
+            return
+        }
+        needsDeferredDisplayTransition = false
         let targetRatio = if let image, image.size.width > 0 {
             image.size.height / image.size.width
         } else {
@@ -780,8 +846,11 @@ extension ReaderWebtoonPageNode {
         }
         let previousRatio = lastLaidOutRatio ?? Self.defaultRatio
         let ratioChanged = abs(targetRatio - previousRatio) > 0.002
+        let imageAlreadyMounted = isImageLaidOut
+            && imageNode.supernode === self
+            && !imageNode.bounds.isEmpty
 
-        if !forceLayout && !ratioChanged && image != nil {
+        if !forceLayout && !ratioChanged && image != nil && imageAlreadyMounted {
             lastLaidOutRatio = targetRatio
             Task { @MainActor in
                 guard self.image != nil else { return }
@@ -797,7 +866,7 @@ extension ReaderWebtoonPageNode {
         lastLaidOutRatio = targetRatio
         let size = CGSize(width: width, height: width * targetRatio)
         frame = CGRect(origin: .zero, size: size)
-        transitionLayout(with: ASSizeRange(min: .zero, max: size), animated: true, shouldMeasureAsync: true)
+        transitionLayout(with: ASSizeRange(min: .zero, max: size), animated: true, shouldMeasureAsync: false)
     }
 
     @MainActor

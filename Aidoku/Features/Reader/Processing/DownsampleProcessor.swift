@@ -33,30 +33,48 @@ struct DownsampleProcessor: ImageProcessing {
         "com.github.Aidoku/Aidoku/downsample?s=\(size)&sf=\(scaleFactor)"
     }
 
+    private static let maxTexturePixels: CGFloat = 8192
+
     func process(_ image: PlatformImage) -> PlatformImage? {
         guard image.size.width > 0, image.size.height > 0 else { return image }
         guard size.width > 0, size.height > 0 else { return image.preparingForDisplay() ?? image }
 
-        let scaleHor = size.width / image.size.width
-        let scaleVert = size.height / image.size.height
+        let imageScale = max(image.scale, 1)
+        let srcPixelWidth = image.size.width * imageScale
+        let srcPixelHeight = image.size.height * imageScale
+        guard srcPixelWidth > 0, srcPixelHeight > 0 else { return image }
+
+        let targetMaxPixelWidth = size.width.isFinite
+            ? min(size.width * scaleFactor, Self.maxTexturePixels)
+            : Self.maxTexturePixels
+        let targetMaxPixelHeight = size.height.isFinite
+            ? min(size.height * scaleFactor, Self.maxTexturePixels)
+            : Self.maxTexturePixels
+
+        let scaleHor = targetMaxPixelWidth / srcPixelWidth
+        let scaleVert = targetMaxPixelHeight / srcPixelHeight
         let scale = min(scaleHor, scaleVert)
 
         if scale >= 1 {
-            return image.preparingForDisplay() ?? image
+            if srcPixelWidth * srcPixelHeight <= 16_000_000 {
+                return image.preparingForDisplay() ?? image
+            }
+            return image
         }
 
-        let targetSize = CGSize(
-            width: max(1, round(image.size.width * scale)),
-            height: max(1, round(image.size.height * scale))
+        let targetPixelSize = CGSize(
+            width: max(1, floor(srcPixelWidth * scale)),
+            height: max(1, floor(srcPixelHeight * scale))
         )
 
         let format = UIGraphicsImageRendererFormat()
-        format.scale = scaleFactor
+        format.scale = 1
         format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let renderer = UIGraphicsImageRenderer(size: targetPixelSize, format: format)
         let rendered = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetPixelSize))
         }
+        guard rendered.cgImage != nil else { return image }
         return rendered.preparingForDisplay() ?? rendered
     }
 }
