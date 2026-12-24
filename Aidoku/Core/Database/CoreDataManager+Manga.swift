@@ -72,15 +72,26 @@ extension CoreDataManager {
         return (try? context.count(for: request)) ?? 0 > 0
     }
 
-    /// Removes a manga object.
+    /// Removes all manga and library objects matching the given identifier.
     func removeManga(mangaId: MangaIdentifier, context: NSManagedObjectContext) {
-        guard let object = getManga(mangaId: mangaId, context: context) else { return }
-        if object.fileInfo != nil {
-            if let libraryObject = object.libraryObject {
-                context.delete(libraryObject)
+        let request = MangaObject.fetchRequest()
+        request.predicate = NSPredicate(format: "sourceId == %@ AND id == %@", mangaId.sourceKey, mangaId.mangaKey)
+        let objects = (try? context.fetch(request)) ?? []
+        for object in objects {
+            if object.fileInfo != nil {
+                if let libraryObject = object.libraryObject {
+                    context.delete(libraryObject)
+                }
+            } else {
+                context.delete(object)
             }
-        } else {
-            context.delete(object)
+        }
+
+        // Also clear any orphaned/duplicate LibraryMangaObject still referencing this identifier.
+        let libraryRequest = LibraryMangaObject.fetchRequest()
+        libraryRequest.predicate = NSPredicate(format: "manga.sourceId == %@ AND manga.id == %@", mangaId.sourceKey, mangaId.mangaKey)
+        for libraryObject in (try? context.fetch(libraryRequest)) ?? [] {
+            context.delete(libraryObject)
         }
     }
 

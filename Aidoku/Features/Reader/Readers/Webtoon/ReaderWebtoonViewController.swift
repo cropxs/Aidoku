@@ -33,6 +33,8 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private let maxRetainedChapters = 3
     private var loadingPrevious = false
     private var loadingNext = false
+    private var isTrimmingChapters = false
+    private var warmUpTask: Task<Void, Never>?
 
     // The chapters currently shown in the reader view
     var chapters: [AidokuRunner.Chapter] = []
@@ -112,6 +114,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     deinit {
         autoScrollDisplayLink?.invalidate()
+        warmUpTask?.cancel()
     }
 
     override func configure() {
@@ -122,25 +125,23 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 //        collectionNode.view.prefetchDataSource = self
 //        collectionNode.isPrefetchingEnabled = true
 
-        // override texture's automatic decreased preloading range and keep generous offscreen buffers
-        // so nudging back up does not immediately evict and re-decode pages
-        let baseDisplay = collectionNode.tuningParameters(for: .full, rangeType: .display)
-        let tunedDisplay = ASRangeTuningParameters(
-            leadingBufferScreenfuls: max(baseDisplay.leadingBufferScreenfuls, 1.5),
-            trailingBufferScreenfuls: max(baseDisplay.trailingBufferScreenfuls, 1)
-        )
-        let basePreload = collectionNode.tuningParameters(for: .full, rangeType: .preload)
-        let tunedPreload = ASRangeTuningParameters(
-            leadingBufferScreenfuls: max(basePreload.leadingBufferScreenfuls, 2.5),
-            trailingBufferScreenfuls: max(basePreload.trailingBufferScreenfuls, 1.5)
-        )
-        defaultPreloadTuning = tunedPreload
-        collectionNode.setTuningParameters(tunedDisplay, for: .full, rangeType: .display)
-        collectionNode.setTuningParameters(tunedDisplay, for: .minimum, rangeType: .display)
-        collectionNode.setTuningParameters(tunedDisplay, for: .lowMemory, rangeType: .display)
-        collectionNode.setTuningParameters(tunedPreload, for: .full, rangeType: .preload)
-        collectionNode.setTuningParameters(tunedPreload, for: .minimum, rangeType: .preload)
-        collectionNode.setTuningParameters(tunedPreload, for: .lowMemory, rangeType: .preload)
+        // Keep display & preload buffers balanced so scrolling stays smooth without
+        // retaining excessive offscreen bitmaps or ignoring iOS low-memory pressure.
+        let fullDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.5)
+        let minimumDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 0.75, trailingBufferScreenfuls: 0.25)
+        let lowMemoryDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 0.5, trailingBufferScreenfuls: 0.25)
+
+        let fullPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 2, trailingBufferScreenfuls: 0.75)
+        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.25, trailingBufferScreenfuls: 0.5)
+        let lowMemoryPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.25)
+
+        defaultPreloadTuning = fullPreload
+        collectionNode.setTuningParameters(fullDisplay, for: .full, rangeType: .display)
+        collectionNode.setTuningParameters(minimumDisplay, for: .minimum, rangeType: .display)
+        collectionNode.setTuningParameters(lowMemoryDisplay, for: .lowMemory, rangeType: .display)
+        collectionNode.setTuningParameters(fullPreload, for: .full, rangeType: .preload)
+        collectionNode.setTuningParameters(minimumPreload, for: .minimum, rangeType: .preload)
+        collectionNode.setTuningParameters(lowMemoryPreload, for: .lowMemory, rangeType: .preload)
 
         scrollView.contentInset = .zero
         scrollView.showsVerticalScrollIndicator = false
@@ -220,7 +221,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
             ImagePipeline.shared.configuration.imageCache?.removeAll()
             // drop chapters far from the current one; their pages are
             // reloaded from the disk cache / source if the user goes back
-            self?.trimDistantChapters()
+            self?.trimDistantChapters(force: true)
         }
     }
 
@@ -297,49 +298,50 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         return lastFrame.maxY <= visible.minY || firstFrame.minY >= visible.maxY
     }
 
-    /// Drop the chapter farthest from the current one when more than
-    /// `maxRetainedChapters` are held. Append/prepend only attempt a trim
-    /// at insert time, so this is also called when scrolling settles and
-    /// on memory warnings to catch the trims those inserts missed.
-    private func trimDistantChapters() {
+    /// Drop all chapters farthest from the current one when more than
+    /// `maxRetainedChapters` are held. Loops until within the cap so long
+    /// continuous reading / auto-scroll sessions never accumulate unbounded sections.
+    private func trimDistantChapters(force: Bool = false) {
         guard
+            !isTrimmingChapters,
             chapters.count > maxRetainedChapters,
             let chapter,
-            let currentIndex = chapters.firstIndex(of: chapter),
-            !isScrolling,
-            !isZooming
+            chapters.firstIndex(of: chapter) != nil,
+            !isZooming,
+            (force || !isScrolling || chapters.count > maxRetainedChapters + 1)
         else { return }
-        // Trim above first (oldest), otherwise the farthest below.
-        let trimIndex: Int
-        if currentIndex >= 2 {
-            trimIndex = 0
-        } else if chapters.count - 1 - currentIndex >= 2 {
-            trimIndex = chapters.count - 1
-        } else {
-            return
-        }
-        guard canTrimSection(at: trimIndex) else { return }
 
+        isTrimmingChapters = true
         Task { @MainActor [weak self] in
-            guard
-                let self,
-                let currentChapter = self.chapter,
-                chapters.count > maxRetainedChapters,
-                let currentIndex = chapters.firstIndex(of: currentChapter),
-                trimIndex < chapters.count,
-                canTrimSection(at: trimIndex)
-            else { return }
-            if trimIndex < currentIndex {
-                let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout
-                layout?.preserveOffsetAcrossChangeAbove()
+            defer { self?.isTrimmingChapters = false }
+            while let self, !self.isZooming, self.chapters.count > self.maxRetainedChapters {
+                guard
+                    let currentChapter = self.chapter,
+                    let currentIndex = self.chapters.firstIndex(of: currentChapter)
+                else { break }
+
+                let trimIndex: Int
+                if currentIndex >= 2 {
+                    trimIndex = 0
+                } else if self.chapters.count - 1 - currentIndex >= 2 {
+                    trimIndex = self.chapters.count - 1
+                } else {
+                    break
+                }
+                guard self.canTrimSection(at: trimIndex) else { break }
+
+                if trimIndex < currentIndex {
+                    let layout = self.collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout
+                    layout?.preserveOffsetAcrossChangeAbove()
+                }
+                self.chapters.remove(at: trimIndex)
+                self.pages.remove(at: trimIndex)
+                await self.collectionNode.performBatch(animated: false) {
+                    self.collectionNode.deleteSections(IndexSet(integer: trimIndex))
+                }
+                self.scrollView.contentOffset = self.collectionNode.contentOffset
+                self.zoomView.adjustContentSize()
             }
-            chapters.remove(at: trimIndex)
-            pages.remove(at: trimIndex)
-            await collectionNode.performBatch(animated: false) {
-                collectionNode.deleteSections(IndexSet(integer: trimIndex))
-            }
-            scrollView.contentOffset = collectionNode.contentOffset
-            zoomView.adjustContentSize()
         }
     }
 
@@ -362,23 +364,20 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     private func applyVerticalScrollMode() {
         scrollView.decelerationRate = verticalScrollMode.decelerationRate
+        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.25, trailingBufferScreenfuls: 0.5)
+        let lowMemoryPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.25)
         switch verticalScrollMode {
             case .standard, .snappyPaging:
                 if let defaultPreloadTuning {
                     collectionNode.setTuningParameters(defaultPreloadTuning, for: .full, rangeType: .preload)
-                    collectionNode.setTuningParameters(defaultPreloadTuning, for: .minimum, rangeType: .preload)
-                    collectionNode.setTuningParameters(defaultPreloadTuning, for: .lowMemory, rangeType: .preload)
+                    collectionNode.setTuningParameters(minimumPreload, for: .minimum, rangeType: .preload)
+                    collectionNode.setTuningParameters(lowMemoryPreload, for: .lowMemory, rangeType: .preload)
                 }
             case .smoothCoasting:
-                if let base = defaultPreloadTuning {
-                    let expanded = ASRangeTuningParameters(
-                        leadingBufferScreenfuls: max(base.leadingBufferScreenfuls, 3.5),
-                        trailingBufferScreenfuls: max(base.trailingBufferScreenfuls, 2)
-                    )
-                    collectionNode.setTuningParameters(expanded, for: .full, rangeType: .preload)
-                    collectionNode.setTuningParameters(expanded, for: .minimum, rangeType: .preload)
-                    collectionNode.setTuningParameters(expanded, for: .lowMemory, rangeType: .preload)
-                }
+                let expanded = ASRangeTuningParameters(leadingBufferScreenfuls: 2.5, trailingBufferScreenfuls: 1)
+                collectionNode.setTuningParameters(expanded, for: .full, rangeType: .preload)
+                collectionNode.setTuningParameters(minimumPreload, for: .minimum, rangeType: .preload)
+                collectionNode.setTuningParameters(lowMemoryPreload, for: .lowMemory, rangeType: .preload)
         }
     }
 }
@@ -795,8 +794,8 @@ extension ReaderWebtoonViewController {
         // any chapters far from the current one can now be trimmed.
         didMoveChapterDuringCurrentScroll = false
 
+        isScrolling = false
         if infinite {
-            isScrolling = false
             checkInfiniteLoad()
         }
         trimDistantChapters()
@@ -807,8 +806,8 @@ extension ReaderWebtoonViewController {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         setLiveTextButtonHidden(false)
         didMoveChapterDuringCurrentScroll = false
+        isScrolling = false
         if infinite {
-            isScrolling = false
             checkInfiniteLoad()
         }
         trimDistantChapters()
@@ -819,8 +818,8 @@ extension ReaderWebtoonViewController {
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         setLiveTextButtonHidden(false)
         didMoveChapterDuringCurrentScroll = false
+        isScrolling = false
         if infinite {
-            isScrolling = false
             checkInfiniteLoad()
         }
         trimDistantChapters()
@@ -990,7 +989,7 @@ extension ReaderWebtoonViewController {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
 
-        warmUpLeadingPages(Array(preloadedPages.prefix(3)))
+        warmUpLeadingPages(Array(preloadedPages.prefix(2)))
 
         var chapterPages = preloadedPages + [Page(
             type: .nextInfoPage,
@@ -1043,11 +1042,13 @@ extension ReaderWebtoonViewController {
     }
 
     private func warmUpLeadingPages(_ leadingPages: [Page]) {
+        warmUpTask?.cancel()
         guard !leadingPages.isEmpty else { return }
         let source = viewModel.source
         let pageWidth = collectionNode.bounds.width
-        Task {
+        warmUpTask = Task {
             for page in leadingPages where page.type == .imagePage {
+                guard !Task.isCancelled else { return }
                 guard let urlString = page.imageURL, let url = URL(string: urlString), !url.isFileURL else {
                     continue
                 }
@@ -1057,7 +1058,9 @@ extension ReaderWebtoonViewController {
                     source: source,
                     pageWidth: pageWidth
                 )
-                _ = try? await ImagePipeline.shared.image(for: request)
+                guard !Task.isCancelled else { return }
+                // Warm disk cache without holding extra decoded bitmaps in RAM.
+                _ = try? await ImagePipeline.shared.data(for: request)
             }
         }
     }
@@ -1200,6 +1203,8 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
+        warmUpTask?.cancel()
+        warmUpTask = nil
         let isChapterChange = chapter.id != self.chapter?.id
         self.chapter = chapter
         updateDoubleTapZoomSetting()

@@ -29,7 +29,12 @@ class ZoomableCollectionView: ASDisplayNode {
         return zoomingTap
     }()
 
-    private var tempGestures: [(parent: UIView, gesture: UIGestureRecognizer)] = []
+    private struct TempGesture {
+        weak var parent: UIView?
+        let gesture: UIGestureRecognizer
+    }
+
+    private var tempGestures: [TempGesture] = []
     private var lastHit = Date.distantPast
 
     private var zoomDisplayLink: CADisplayLink?
@@ -109,7 +114,7 @@ class ZoomableCollectionView: ASDisplayNode {
                     if !tempGestures.isEmpty {
                         tempGestures.forEach {
                             scrollNode.view.removeGestureRecognizer($0.gesture)
-                            $0.parent.addGestureRecognizer($0.gesture)
+                            $0.parent?.addGestureRecognizer($0.gesture)
                         }
                         tempGestures = []
                     }
@@ -118,7 +123,7 @@ class ZoomableCollectionView: ASDisplayNode {
 
                 orig.gestureRecognizers?.forEach {
                     if gestureRecognizerShouldBegin($0) {
-                        tempGestures.append((orig, $0))
+                        tempGestures.append(TempGesture(parent: orig, gesture: $0))
                         orig.removeGestureRecognizer($0)
                         scrollNode.view.addGestureRecognizer($0)
                     }

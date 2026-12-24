@@ -22,8 +22,13 @@ extension InterpreterConfiguration {
                 }
                 DomainRecorder.shared.record(url: request.url)
 
+                var timedRequest = request
+                if timedRequest.timeoutInterval <= 0 || timedRequest.timeoutInterval > 30 {
+                    timedRequest.timeoutInterval = 25
+                }
+
                 do {
-                    let (data, response) = try await URLSession.shared.data(for: request)
+                    let (data, response) = try await ReaderNetworkRecovery.sourceSession.data(for: timedRequest)
 
                     let httpResponse = response as? HTTPURLResponse
                     if let httpResponse {
@@ -86,10 +91,20 @@ extension AidokuRunner.Source {
 
     func getModifiedImageRequest(url: URL, context: PageContext?) async -> URLRequest {
         var result: URLRequest
-        do {
-            result = try await getImageRequest(url: url.absoluteString, context: context)
-        } catch {
-            result = .init(url: url)
+        if features.providesImageRequests {
+            let urlString = url.absoluteString
+            if let modified = await ReaderNetworkRecovery.withTimeout(nanoseconds: 10_000_000_000, operation: {
+                try? await self.getImageRequest(url: urlString, context: context)
+            }) {
+                result = modified
+            } else {
+                result = URLRequest(url: url)
+                Task {
+                    await ReaderNetworkRecovery.shared.recoverSourceIfNeeded(self)
+                }
+            }
+        } else {
+            result = URLRequest(url: url)
         }
         return await Self.modify(url: url, request: result)
     }

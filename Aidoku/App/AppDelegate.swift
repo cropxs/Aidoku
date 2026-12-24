@@ -180,6 +180,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             let dataLoader: DataLoader = {
                 let config = URLSessionConfiguration.default
                 config.urlCache = nil
+                config.timeoutIntervalForRequest = 20
+                config.timeoutIntervalForResource = 45
+                config.httpMaximumConnectionsPerHost = 8
+                config.waitsForConnectivity = false
                 var classes = config.protocolClasses ?? []
                 if !classes.contains(where: { $0 == DomainRecorderURLProtocol.self }) {
                     classes.insert(DomainRecorderURLProtocol.self, at: 0)

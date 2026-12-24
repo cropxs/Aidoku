@@ -278,20 +278,38 @@ extension ReaderPageView {
             imageTask = nil
         }
         do {
-            let response = try await imageTask?.response
-            guard let response else {
+            guard let activeTask = imageTask else {
                 return false
+            }
+            let response = try await ReaderNetworkRecovery.awaitImageResponse(
+                activeTask,
+                timeoutNanoseconds: 25_000_000_000
+            )
+            Task {
+                await ReaderNetworkRecovery.shared.recordImageSuccess(host: request.url?.host)
             }
             setPageImage(response.image, gifData: response.container.type == .gif ? response.container.data : nil)
             completion?(true)
             return true
         } catch {
+            if request.url?.isFileURL != true {
+                let source = if let sourceId {
+                    await SourceManager.shared.source(for: sourceId)
+                } else {
+                    nil as AidokuRunner.Source?
+                }
+                await ReaderNetworkRecovery.shared.recordImageFailure(
+                    host: request.url?.host,
+                    source: source,
+                    isTimeoutOrNetwork: ReaderNetworkRecovery.isRecoverableNetworkError(error)
+                )
+            }
             // we can still send to image processor even if the request failed
             if request.userInfo[.processesKey] as? Bool == true {
                 let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
-                if let processor {
+                if let processor, let pipelineError = error as? ImagePipeline.Error {
                     let result: Nuke.ImageContainer?
-                    switch error {
+                    switch pipelineError {
                         case .dataLoadingFailed, .dataIsEmpty, .decodingFailed:
                             result = await Task.detached {
                                 try? processor.processWithoutImage(request: request)

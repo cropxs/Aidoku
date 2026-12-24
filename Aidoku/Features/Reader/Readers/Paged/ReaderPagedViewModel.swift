@@ -50,9 +50,11 @@ class ReaderPagedViewModel {
 
     @discardableResult
     func preload(chapter: AidokuRunner.Chapter) async -> [Page] {
-        guard preloadedChapter != chapter else { return preloadedPages }
+        guard preloadedChapter != chapter || preloadedPages.isEmpty else { return preloadedPages }
         preloadedChapter = nil
+        preloadedPages = []
         let pages = await getPages(chapter: chapter)
+        guard !pages.isEmpty else { return [] }
         preloadedPages = pages
         preloadedChapter = chapter
         return pages
@@ -73,10 +75,19 @@ class ReaderPagedViewModel {
                     $0.toOld(sourceId: sourceId, chapterId: chapter.key, language: language)
                 }
         } else {
-            guard var sourcePages = try? await source?.getPageList(
-                manga: manga,
-                chapter: chapter
-            ) else {
+            guard let source else { return [] }
+            let manga = self.manga
+            var fetchedPages = await ReaderNetworkRecovery.withTimeout(nanoseconds: 20_000_000_000) {
+                try? await source.getPageList(manga: manga, chapter: chapter)
+            }
+            if fetchedPages?.isEmpty ?? true {
+                // Recover stalled/trapped WASM runtime or stale HTTP/2 connection and retry once.
+                await ReaderNetworkRecovery.shared.recoverSourceIfNeeded(source)
+                fetchedPages = await ReaderNetworkRecovery.withTimeout(nanoseconds: 20_000_000_000) {
+                    try? await source.getPageList(manga: manga, chapter: chapter)
+                }
+            }
+            guard var sourcePages = fetchedPages, !sourcePages.isEmpty else {
                 return []
             }
 

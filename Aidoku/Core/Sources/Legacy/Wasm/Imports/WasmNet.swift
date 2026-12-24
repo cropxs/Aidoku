@@ -158,10 +158,32 @@ extension WasmNet {
             return WasmResponseObject(statusCode: 429) // HTTP 429: too many requests
         }
 
-        guard let request = modifyRequest(urlRequest) else { return nil }
+        guard var request = modifyRequest(urlRequest) else { return nil }
+        if request.timeoutInterval <= 0 || request.timeoutInterval > 30 {
+            request.timeoutInterval = 20
+        }
         DomainRecorder.shared.record(url: request.url)
 
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        final class ResponseBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: WasmResponseObject?
+            func set(_ response: WasmResponseObject?) {
+                lock.lock()
+                value = response
+                lock.unlock()
+            }
+            func get() -> WasmResponseObject? {
+                lock.lock()
+                let current = value
+                lock.unlock()
+                return current
+            }
+        }
+
+        let requestSemaphore = DispatchSemaphore(value: 0)
+        let responseBox = ResponseBox()
+
+        let dataTask = ReaderNetworkRecovery.sourceSession.dataTask(with: request) { data, response, error in
             self.incrementRequest()
 
             if let httpResponse = response as? HTTPURLResponse, let data {
@@ -170,25 +192,28 @@ extension WasmNet {
                     Task {
                         do {
                             let (data, response) = try await CloudflareHandler.shared.handle(request: request)
-                            self.storedResponse = .init(data: data, response: response)
+                            responseBox.set(.init(data: data, response: response))
                         } catch {
-                            self.storedResponse = .init(error: error)
+                            responseBox.set(.init(error: error))
                         }
-                        self.semaphore.signal()
+                        requestSemaphore.signal()
                     }
                     return
                 }
             }
 
-            self.storedResponse = WasmResponseObject(data: data, response: response, error: error)
-            self.semaphore.signal()
-        }.resume()
+            responseBox.set(WasmResponseObject(data: data, response: response, error: error))
+            requestSemaphore.signal()
+        }
+        dataTask.resume()
 
-        self.semaphore.wait()
+        let waitResult = requestSemaphore.wait(timeout: .now() + 25)
+        if waitResult == .timedOut {
+            dataTask.cancel()
+            return WasmResponseObject(error: URLError(.timedOut))
+        }
 
-        let response = storedResponse
-        storedResponse = nil
-        return response
+        return responseBox.get()
     }
 
     func isRateLimited() -> Bool {

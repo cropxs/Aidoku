@@ -96,6 +96,7 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     private var lastLaidOutRatio: CGFloat?
     private var isImageLaidOut = false
     private var needsDeferredDisplayTransition = false
+    private var isInDisplayRange = false
 
     private var pageLoadTask: Task<Void, Never>?
     private var imageTask: ImageTask?
@@ -202,6 +203,7 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     }
 
     deinit {
+        cancelPageLoad()
         cancelLiveTextAnalysis()
         cancelDictionaryTextAnalysis()
     }
@@ -235,6 +237,20 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     override func didExitPreloadState() {
         super.didExitPreloadState()
         cancelPageLoad()
+
+        // Release decoded bitmaps for pages that were preloaded (e.g. during fast scroll or slider jump)
+        // and exited preload range without ever entering display state.
+        guard !isVisible, !isInDisplayRange else { return }
+        if let delegate, delegate.isZooming {
+            return
+        }
+        clearDisplayedImage()
+        text = nil
+        imageNode.alpha = 0
+        textNode.alpha = 0
+        progressNode.isHidden = false
+        retryButtonNode.isHidden = true
+        retryButtonNode.isUserInteractionEnabled = false
     }
 
     override func didEnterVisibleState() {
@@ -244,11 +260,13 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
 
     override func didEnterDisplayState() {
         super.didEnterDisplayState()
+        isInDisplayRange = true
         displayPage()
     }
 
     override func didExitDisplayState() {
         super.didExitDisplayState()
+        isInDisplayRange = false
         guard !isVisible else { return }
 
         // don't hide images if zooming in/out
@@ -476,8 +494,15 @@ extension ReaderWebtoonPageNode {
 
     private func handleRetryButtonTap() {
         cancelPageLoad()
+        let host = page.imageURL.flatMap { URL(string: $0)?.host }
         pageLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            await ReaderNetworkRecovery.shared.recordImageFailure(
+                host: host,
+                source: self.source,
+                isTimeoutOrNetwork: true,
+                forceSessionReset: true
+            )
             _ = await self.reloadCurrentImage()
             self.pageLoadTask = nil
         }
@@ -489,12 +514,6 @@ extension ReaderWebtoonPageNode {
         source: AidokuRunner.Source?,
         pageWidth: CGFloat
     ) async -> ImageRequest {
-        let urlRequest = if !url.isFileURL, let source {
-            await source.getModifiedImageRequest(url: url, context: context)
-        } else {
-            URLRequest(url: url)
-        }
-
         let shouldDownsample = UserDefaults.standard.bool(forKey: "Reader.downsampleImages") && pageWidth > 0
         let shouldUpscale = UserDefaults.standard.bool(forKey: "Reader.upscaleImages")
         let shouldCropBorders = UserDefaults.standard.bool(forKey: "Reader.cropBorders")
@@ -516,6 +535,26 @@ extension ReaderWebtoonPageNode {
             processors.append(await DownsampleProcessor(width: pageWidth))
         } else if shouldUpscale {
             processors.append(UpscaleProcessor())
+        }
+
+        let directRequest = ImageRequest(
+            urlRequest: URLRequest(url: url),
+            processors: processors,
+            userInfo: [.processesKey: usePageProcessor]
+        )
+
+        let urlRequest: URLRequest
+        if
+            !url.isFileURL,
+            !usePageProcessor,
+            ImagePipeline.shared.cache.containsCachedImage(for: directRequest)
+        {
+            // Already cached on disk/memory — avoid unnecessary source WASM round-trip.
+            urlRequest = URLRequest(url: url)
+        } else if !url.isFileURL, let source {
+            urlRequest = await source.getModifiedImageRequest(url: url, context: context)
+        } else {
+            urlRequest = URLRequest(url: url)
         }
 
         return ImageRequest(
@@ -609,8 +648,14 @@ extension ReaderWebtoonPageNode {
             self.imageTask = imageTask
 
             do {
-                let response = try await imageTask.response
+                let response = try await ReaderNetworkRecovery.awaitImageResponse(
+                    imageTask,
+                    timeoutNanoseconds: 25_000_000_000
+                )
                 guard !Task.isCancelled else { return }
+                Task {
+                    await ReaderNetworkRecovery.shared.recordImageSuccess(host: url.host)
+                }
                 let isGIF = response.container.type == .gif
                 let prepared = await Task.detached(priority: .userInitiated) {
                     Self.prepareDecodedImage(
@@ -635,37 +680,48 @@ extension ReaderWebtoonPageNode {
             } catch {
                 guard !Task.isCancelled else { return }
 
-                switch error {
-                    case .dataLoadingFailed, .dataIsEmpty:
-                        // we can still send to image processor even if the request failed
-                        if request.userInfo[.processesKey] as? Bool == true {
-                            let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
-                            if let processor {
-                                let result = await Task.detached {
-                                    try? processor.processWithoutImage(request: request)
-                                }.value
+                let recoverable = ReaderNetworkRecovery.isRecoverableNetworkError(error)
+                if !url.isFileURL {
+                    await ReaderNetworkRecovery.shared.recordImageFailure(
+                        host: url.host,
+                        source: source,
+                        isTimeoutOrNetwork: recoverable
+                    )
+                }
 
-                                guard !Task.isCancelled else { return }
+                if let pipelineError = error as? ImagePipeline.Error {
+                    switch pipelineError {
+                        case .dataLoadingFailed, .dataIsEmpty:
+                            // we can still send to image processor even if the request failed
+                            if request.userInfo[.processesKey] as? Bool == true {
+                                let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
+                                if let processor {
+                                    let result = await Task.detached {
+                                        try? processor.processWithoutImage(request: request)
+                                    }.value
 
-                                if let result {
-                                    let resultImage = result.image
-                                    let gifData = result.type == .gif ? result.data : nil
-                                    await MainActor.run {
-                                        guard !Task.isCancelled else { return }
-                                        self.image = resultImage
-                                        if let gifData {
-                                            self.imageNode.animate(withGIFData: gifData)
+                                    guard !Task.isCancelled else { return }
+
+                                    if let result {
+                                        let resultImage = result.image
+                                        let gifData = result.type == .gif ? result.data : nil
+                                        await MainActor.run {
+                                            guard !Task.isCancelled else { return }
+                                            self.image = resultImage
+                                            if let gifData {
+                                                self.imageNode.animate(withGIFData: gifData)
+                                            }
+                                            if self.isNodeLoaded {
+                                                self.displayPage()
+                                            }
                                         }
-                                        if self.isNodeLoaded {
-                                            self.displayPage()
-                                        }
+                                        return
                                     }
-                                    return
                                 }
                             }
-                        }
-                    default:
-                        break
+                        default:
+                            break
+                    }
                 }
             }
         }

@@ -27,6 +27,7 @@ class ReaderViewController: BaseObservingViewController {
 
     private var chapterList: [AidokuRunner.Chapter]
     private var chaptersToMark: [AidokuRunner.Chapter] = []
+    private var completedChapterKeys: Set<String> = []
     private var chaptersToRemoveDownload: [AidokuRunner.Chapter] = [] {
         didSet {
             // ensure chapters queued for deletion are persistent, in case of app termination
@@ -510,9 +511,6 @@ class ReaderViewController: BaseObservingViewController {
                     self?.hideBars()
                 }
             }
-        }
-        addObserver(forName: "Reader.autoScroll") { [weak self] _ in
-            self?.updateAutoScrollButton()
         }
         addObserver(forName: AppSettings.reader.autoScrollPosition.key) { [weak self] _ in
             guard let self else { return }
@@ -1184,7 +1182,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
                 if nextChapterInList == nil {
                     nextChapterInList = new
                 }
-                if markDuplicates && isDuplicate {
+                if markDuplicates && isDuplicate, !chaptersToMark.contains(new) {
                     chaptersToMark.append(new)
                 }
                 if !isDuplicate {
@@ -1222,7 +1220,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
                 if !isDuplicate {
                     return findBestChapterMatch(from: index, step: step)
                 }
-                if markDuplicates {
+                if markDuplicates, !chaptersToMark.contains(new) {
                     chaptersToMark.append(new)
                 }
             }
@@ -1265,7 +1263,6 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         guard let totalPages = toolbarView.totalPages else { return }
 
         updateDescriptionButton(pages: pages)
-        updateAutoScrollButton()
 
         sessionLastInteraction = Date.now
         for page in pages {
@@ -1304,7 +1301,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             UIView.animate(withDuration: CATransaction.animationDuration()) {
                 self.descriptionButtonController.view.alpha = 1
             }
-        } else {
+        } else if !descriptionButtonController.view.isHidden || descriptionButtonController.view.alpha > 0 {
             UIView.animate(withDuration: CATransaction.animationDuration()) {
                 self.descriptionButtonController.view.alpha = 0
             } completion: { _ in
@@ -1370,6 +1367,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
 
     func setCompleted() {
         guard !AppSettings.general.incognitoMode.get() else { return }
+        guard completedChapterKeys.insert(chapter.key).inserted else { return }
 
         Task { [chaptersToMark] in
             await HistoryManager.shared.addHistory(
@@ -1378,7 +1376,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
             )
         }
 
-        if AppSettings.downloads.deleteDownloadAfterReading.get() {
+        if AppSettings.downloads.deleteDownloadAfterReading.get(), !chaptersToRemoveDownload.contains(chapter) {
             chaptersToRemoveDownload.append(chapter)
         }
     }
