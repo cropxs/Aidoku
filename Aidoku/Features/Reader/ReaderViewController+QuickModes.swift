@@ -5,10 +5,29 @@
 //  Top-right reader menu for switching vertical scroll feel and horizontal progress scrubbing modes.
 //
 
-import SwiftUI
 import UIKit
 
 extension ReaderViewController {
+    func makeTopBarLeftChapterListItem() -> UIBarButtonItem {
+        let chapterListButton = UIButton(type: .system)
+        chapterListButton.setImage(
+            UIImage(systemName: "list.bullet", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+            for: .normal
+        )
+        chapterListButton.accessibilityLabel = NSLocalizedString("CHAPTER")
+        chapterListButton.addTarget(self, action: #selector(openChapterList), for: .touchUpInside)
+        return UIBarButtonItem(customView: makeTopBarPillButton(chapterListButton, width: 44))
+    }
+
+    func observeReaderQuickModeSettings() {
+        addObserver(forName: AppSettings.reader.verticalScrollMode.key) { [weak self] _ in
+            self?.handleVerticalScrollModeDidChange()
+        }
+        addObserver(forName: AppSettings.reader.preloadFullChapter.key) { [weak self] _ in
+            self?.handlePreloadFullChapterDidChange()
+        }
+    }
+
     func makeTopBarPillButton(_ button: UIButton, width: CGFloat) -> UIView {
         let height: CGFloat = 34
         let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: height))
@@ -171,6 +190,56 @@ extension ReaderViewController {
                         title: NSLocalizedString("HORIZONTAL_SCRUB_MODE"),
                         options: .displayInline,
                         children: horizontalActions
+                    )
+                )
+
+                let currentSpeed = AppSettings.reader.horizontalScrubSpeed.get()
+                let speedActions = ReaderSettings.HorizontalScrubSpeed.allCases.map { speed in
+                    UIAction(
+                        title: speed.title,
+                        state: speed == currentSpeed ? .on : .off
+                    ) { _ in
+                        AppSettings.reader.horizontalScrubSpeed.set(speed)
+                        NotificationCenter.default.post(
+                            name: NSNotification.Name(AppSettings.reader.horizontalScrubSpeed.key),
+                            object: speed.rawValue
+                        )
+                    }
+                }
+                let speedMenu = UIMenu(
+                    title: NSLocalizedString("HORIZONTAL_SCRUB_SPEED"),
+                    subtitle: currentSpeed.title,
+                    image: UIImage(systemName: "speedometer"),
+                    children: speedActions
+                )
+
+                var utilityChildren: [UIMenuElement] = [speedMenu]
+                let isImageReader = !(self.reader is ReaderTextViewController)
+                    && !(self.reader is ReaderPagedTextViewController)
+                if isImageReader {
+                    let preloadEnabled = AppSettings.reader.preloadFullChapter.get()
+                    let preloadAction = UIAction(
+                        title: NSLocalizedString("PRELOAD_FULL_CHAPTER"),
+                        subtitle: NSLocalizedString("PRELOAD_FULL_CHAPTER_SUBTITLE"),
+                        image: UIImage(systemName: "bolt.horizontal.circle"),
+                        state: preloadEnabled ? .on : .off
+                    ) { [weak self] _ in
+                        let nextValue = !AppSettings.reader.preloadFullChapter.get()
+                        AppSettings.reader.preloadFullChapter.set(nextValue)
+                        NotificationCenter.default.post(
+                            name: NSNotification.Name(AppSettings.reader.preloadFullChapter.key),
+                            object: nextValue
+                        )
+                        self?.handlePreloadFullChapterDidChange()
+                    }
+                    utilityChildren.insert(preloadAction, at: 0)
+                }
+
+                sections.append(
+                    UIMenu(
+                        title: "",
+                        options: .displayInline,
+                        children: utilityChildren
                     )
                 )
 

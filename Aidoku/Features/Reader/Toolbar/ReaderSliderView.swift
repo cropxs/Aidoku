@@ -112,7 +112,11 @@ class ReaderSliderView: UIControl {
     private var trackPositionConstraint: NSLayoutConstraint?
     private var thumbPositionConstraint: NSLayoutConstraint?
 
-    private var previousLocation = CGPoint()
+    private var touchDownLocation = CGPoint()
+    private var dragOffsetX: CGFloat = 0
+    private var hasDraggedBeyondSlop = false
+    private static let thumbGrabToleranceX: CGFloat = 12
+    private static let dragSlopX: CGFloat = 4
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -196,23 +200,22 @@ class ReaderSliderView: UIControl {
 
 extension ReaderSliderView {
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        previousLocation = touch.location(in: self)
+        let trackWidth = bounds.width - Self.trackInset * 2
+        guard trackWidth > 0 else { return false }
 
-        if !thumbView.frame.contains(previousLocation) {
-            // Tap on the track (not the thumb): jump the thumb to the
-            // tapped position first, then treat the touch as a drag
-            // from there — so a tap jumps, and a tap-and-hold still
-            // drags. Touch-up then fires .editingDidEnd as usual, which
-            // is what actually moves to the page.
-            let trackWidth = max(bounds.width - Self.trackInset * 2, 0)
-            guard trackWidth > 0 else { return false }
-            let x = min(max(previousLocation.x - Self.trackInset, 0), trackWidth)
-            let fraction = x / trackWidth
-            if direction == .forward {
-                currentValue = minimumValue + (maximumValue - minimumValue) * fraction
-            } else {
-                currentValue = maximumValue - (maximumValue - minimumValue) * fraction
-            }
+        let location = touch.location(in: self)
+        touchDownLocation = location
+        hasDraggedBeyondSlop = false
+
+        let currentThumbX = positionForValue(currentValue)
+        let tappedOnThumb = abs(location.x - currentThumbX) <= Self.thumbGrabToleranceX
+        if tappedOnThumb {
+            dragOffsetX = location.x - currentThumbX
+        } else {
+            // Jump directly to the exact tapped position on the track and anchor
+            // any subsequent drag directly under the finger (zero offset drift).
+            dragOffsetX = 0
+            currentValue = value(forLocationX: location.x)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             updateLayerFrames()
@@ -234,17 +237,17 @@ extension ReaderSliderView {
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let location = touch.location(in: self)
 
-        let deltaLocation = location.x - previousLocation.x
-        let deltaValue = (maximumValue - minimumValue) * deltaLocation / bounds.width
-
-        previousLocation = location
+        if !hasDraggedBeyondSlop {
+            // Ignore micro finger-roll jitter during quick taps on the progress bar
+            // so tapping a spot stays locked to the exact tapped position.
+            if abs(location.x - touchDownLocation.x) < Self.dragSlopX {
+                return true
+            }
+            hasDraggedBeyondSlop = true
+        }
 
         if thumbView.tag == 1 {
-            if direction == .forward {
-                currentValue += deltaValue
-            } else {
-                currentValue -= deltaValue
-            }
+            currentValue = value(forLocationX: location.x - dragOffsetX)
         }
 
         CATransaction.begin()
@@ -279,6 +282,25 @@ extension ReaderSliderView {
 extension ReaderSliderView {
     func move(toValue value: CGFloat) {
         currentValue = value
+    }
+
+    private func value(forLocationX locationX: CGFloat) -> CGFloat {
+        let trackWidth = max(bounds.width - Self.trackInset * 2, 1)
+        let clampedX = min(max(locationX - Self.trackInset, 0), trackWidth)
+        let fraction = clampedX / trackWidth
+        if direction == .forward {
+            return boundValue(
+                minimumValue + (maximumValue - minimumValue) * fraction,
+                toLowerValue: minimumValue,
+                upperValue: maximumValue
+            )
+        } else {
+            return boundValue(
+                maximumValue - (maximumValue - minimumValue) * fraction,
+                toLowerValue: minimumValue,
+                upperValue: maximumValue
+            )
+        }
     }
 
     private func positionForValue(_ value: CGFloat) -> CGFloat {

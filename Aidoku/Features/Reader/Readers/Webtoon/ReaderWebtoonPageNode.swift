@@ -75,7 +75,10 @@ final class WebtoonPageRetryButton: UIButton {
 class ReaderWebtoonPageNode: BaseObservingCellNode {
     let source: AidokuRunner.Source?
     let page: Page
+    let chapterKey: String
     let temporaryPageStore: ReaderTemporaryPageStore
+    let chapterCache: ReaderChapterCache
+    let chapterLoader: ReaderChapterLoader
     let pillarboxLayoutState: ReaderPillarboxLayoutState
 
     weak var delegate: ReaderWebtoonViewController?
@@ -99,7 +102,6 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     private var isInDisplayRange = false
 
     private var pageLoadTask: Task<Void, Never>?
-    private var imageTask: ImageTask?
     private var imageProcessingTask: Task<UIImage?, Never>?
 
     private var shouldShowLiveTextButton = false
@@ -169,12 +171,18 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     init(
         source: AidokuRunner.Source?,
         page: Page,
+        chapterKey: String,
         temporaryPageStore: ReaderTemporaryPageStore,
+        chapterCache: ReaderChapterCache,
+        chapterLoader: ReaderChapterLoader,
         pillarboxLayoutState: ReaderPillarboxLayoutState
     ) {
         self.source = source
         self.page = page
+        self.chapterKey = chapterKey
         self.temporaryPageStore = temporaryPageStore
+        self.chapterCache = chapterCache
+        self.chapterLoader = chapterLoader
         self.pillarboxLayoutState = pillarboxLayoutState
         let cachedRatio = ReaderWebtoonPageRatioCache.shared.ratio(for: page.key)
         self.ratio = cachedRatio
@@ -221,6 +229,7 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
             imageNode.alpha < 1
         {
             imageNode.alpha = 1
+            progressNode.isHidden = true
             isImageLaidOut = true
         }
 
@@ -290,6 +299,12 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
     }
 
     override func animateLayoutTransition(_ context: ASContextTransitioning) {
+        // Apply final frames and reveal the decoded image atomically in one
+        // transaction so progressNode never hides before imageNode is opaque
+        // (eliminates the black flash after each page finishes loading).
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
         let targetImageFrame = context.finalFrame(for: self.imageNode)
         let targetTextFrame = context.finalFrame(for: self.textNode)
         if !targetImageFrame.isEmpty {
@@ -299,42 +314,32 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
             self.textNode.frame = targetTextFrame
         }
 
-        UIView.animate(
-            withDuration: 0.16,
-            delay: 0,
-            options: [
-                .transitionCrossDissolve,
-                .allowUserInteraction,
-                .curveEaseOut
-            ]
-        ) {
-            if self.image != nil {
-                self.imageNode.alpha = 1
-            } else if self.text != nil {
-                self.textNode.alpha = 1
-            } else {
-                self.imageNode.alpha = 0
-                self.textNode.alpha = 0
-            }
-        } completion: { [weak self] _ in
-            guard let self = self else { return }
-            self.imageNode.frame = context.finalFrame(for: self.imageNode)
-            self.textNode.frame = context.finalFrame(for: self.textNode)
-            if self.image != nil {
-                self.imageNode.alpha = 1
-                self.isImageLaidOut = self.imageNode.supernode === self && !self.imageNode.bounds.isEmpty
-            } else if self.text != nil {
-                self.textNode.alpha = 1
-            }
-            if let delegate = self.delegate {
-                Task { @MainActor in
-                    delegate.zoomView.adjustContentSize()
-                    if !delegate.isContentScrolling {
-                        delegate.scrollView.contentOffset = delegate.collectionNode.contentOffset
-                    }
+        if self.image != nil {
+            self.imageNode.alpha = 1
+            self.progressNode.isHidden = true
+            self.retryButtonNode.isHidden = true
+            self.retryButtonNode.isUserInteractionEnabled = false
+            self.isImageLaidOut = self.imageNode.supernode === self && !self.imageNode.bounds.isEmpty
+        } else if self.text != nil {
+            self.textNode.alpha = 1
+            self.progressNode.isHidden = true
+            self.retryButtonNode.isHidden = true
+            self.retryButtonNode.isUserInteractionEnabled = false
+        } else {
+            self.imageNode.alpha = 0
+            self.textNode.alpha = 0
+        }
+
+        CATransaction.commit()
+        context.completeTransition(true)
+
+        if let delegate = self.delegate {
+            Task { @MainActor in
+                delegate.zoomView.adjustContentSize()
+                if !delegate.isContentScrolling && !delegate.isUserScrubbing {
+                    delegate.scrollView.contentOffset = delegate.collectionNode.contentOffset
                 }
             }
-            context.completeTransition(true)
         }
 
         // handle inserting cell above
@@ -430,8 +435,32 @@ extension ReaderWebtoonPageNode {
 }
 
 extension ReaderWebtoonPageNode {
+    private func memoryCacheKey(for width: CGFloat) -> String {
+        let widthBucket = max(Int(round(width)), 0)
+        return chapterCache.decodedMemoryCacheKey(
+            chapterKey: chapterKey,
+            pageKey: page.key,
+            widthBucket: widthBucket
+        )
+    }
+
     private func startPageLoad() {
         guard pageLoadTask == nil, image == nil, text == nil else { return }
+
+        // Synchronous memory-cache fast path prevents spinner / black flashes when scrolling back.
+        if page.image == nil, page.text == nil, page.base64 == nil {
+            let memKey = memoryCacheKey(for: pageWidth)
+            if let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
+                self.image = cached.image
+                if let gifData = cached.gifData {
+                    self.imageNode.animate(withGIFData: gifData)
+                }
+                if isNodeLoaded {
+                    displayPage()
+                }
+                return
+            }
+        }
 
         pageLoadTask = Task { [weak self] in
             guard let self else { return }
@@ -444,15 +473,29 @@ extension ReaderWebtoonPageNode {
         pageLoadTask?.cancel()
         pageLoadTask = nil
 
-        imageTask?.cancel()
-        imageTask = nil
-
         imageProcessingTask?.cancel()
         imageProcessingTask = nil
     }
 
-    func loadPage() async {
+    func loadPage(forceRefresh: Bool = false) async {
         guard image == nil, text == nil, !Task.isCancelled else { return }
+
+        if !forceRefresh, page.image == nil, page.text == nil, page.base64 == nil {
+            let memKey = memoryCacheKey(for: pageWidth)
+            if let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    self.image = cached.image
+                    if let gifData = cached.gifData {
+                        self.imageNode.animate(withGIFData: gifData)
+                    }
+                    if self.isNodeLoaded {
+                        self.displayPage()
+                    }
+                }
+                return
+            }
+        }
 
         await MainActor.run {
             imageNode.alpha = 0
@@ -469,9 +512,9 @@ extension ReaderWebtoonPageNode {
                 displayPage()
             }
         } else if let zipURL = page.zipURL, let url = URL(string: zipURL), let filePath = page.imageURL {
-            await loadImage(zipURL: url, filePath: filePath)
+            await loadImage(zipURL: url, filePath: filePath, forceRefresh: forceRefresh)
         } else if let urlString = page.imageURL, let url = URL(string: urlString) {
-            await loadImage(url: url, context: page.context)
+            await loadImage(url: url, context: page.context, forceRefresh: forceRefresh)
         } else if let base64 = page.base64 {
             await loadImage(base64: base64)
         } else if let text = page.text {
@@ -508,226 +551,94 @@ extension ReaderWebtoonPageNode {
         }
     }
 
-    static func makeImageRequest(
-        url: URL,
-        context: PageContext?,
-        source: AidokuRunner.Source?,
-        pageWidth: CGFloat
-    ) async -> ImageRequest {
-        let shouldDownsample = UserDefaults.standard.bool(forKey: "Reader.downsampleImages") && pageWidth > 0
-        let shouldUpscale = UserDefaults.standard.bool(forKey: "Reader.upscaleImages")
-        let shouldCropBorders = UserDefaults.standard.bool(forKey: "Reader.cropBorders")
-        var processors: [ImageProcessing] = []
-        var usePageProcessor = false
-        if
-            let source,
-            source.features.processesPages,
-            !url.isFileURL
-        {
-            // only process pages if the source supports it and the image isn't downloaded
-            processors.append(PageInterceptorProcessor(source: source, pageContext: context))
-            usePageProcessor = true
-        }
-        if shouldCropBorders {
-            processors.append(CropBordersProcessor())
-        }
-        if shouldDownsample {
-            processors.append(await DownsampleProcessor(width: pageWidth))
-        } else if shouldUpscale {
-            processors.append(UpscaleProcessor())
-        }
-
-        let directRequest = ImageRequest(
-            urlRequest: URLRequest(url: url),
-            processors: processors,
-            userInfo: [.processesKey: usePageProcessor]
-        )
-
-        let urlRequest: URLRequest
-        if
-            !url.isFileURL,
-            !usePageProcessor,
-            ImagePipeline.shared.cache.containsCachedImage(for: directRequest)
-        {
-            // Already cached on disk/memory — avoid unnecessary source WASM round-trip.
-            urlRequest = URLRequest(url: url)
-        } else if !url.isFileURL, let source {
-            urlRequest = await source.getModifiedImageRequest(url: url, context: context)
-        } else {
-            urlRequest = URLRequest(url: url)
-        }
-
-        return ImageRequest(
-            urlRequest: urlRequest,
-            processors: processors,
-            userInfo: [.processesKey: usePageProcessor]
-        )
-    }
-
-    private nonisolated static func prepareDecodedImage(
-        _ rawImage: UIImage,
-        isGIF: Bool,
-        pageWidth: CGFloat,
-        displayScale: CGFloat
-    ) -> UIImage {
-        guard !isGIF, rawImage.size.width > 0, rawImage.size.height > 0 else { return rawImage }
-
-        // Measure true oriented pixel dimensions (UIImage.size is in points; Nuke decodes at scale = 1).
-        let imageScale = max(rawImage.scale, 1)
-        let pixelWidth = rawImage.size.width * imageScale
-        let pixelHeight = rawImage.size.height * imageScale
-        guard pixelWidth > 0, pixelHeight > 0 else { return rawImage }
-
-        // Strictly downscale only genuinely oversized textures (never upscale!) and stay within Metal GPU limits.
-        let maxPixelWidth = pageWidth > 0 ? max(ceil(pageWidth * displayScale * 2), 1800) : 2400
-        let maxPixelHeight: CGFloat = 8192
-        let downscale = min(maxPixelWidth / pixelWidth, maxPixelHeight / pixelHeight)
-
-        if downscale < 1 {
-            let targetPixelSize = CGSize(
-                width: max(1, floor(pixelWidth * downscale)),
-                height: max(1, floor(pixelHeight * downscale))
-            )
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = false
-            let rendered = UIGraphicsImageRenderer(size: targetPixelSize, format: format).image { _ in
-                rawImage.draw(in: CGRect(origin: .zero, size: targetPixelSize))
-            }
-            if rendered.cgImage != nil {
-                return rendered.preparingForDisplay() ?? rendered
-            }
-            return rawImage
-        }
-
-        // Pre-decode moderately sized images off-main to avoid GPU upload hitches without spiking RAM.
-        if pixelWidth * pixelHeight <= 16_000_000 {
-            return rawImage.preparingForDisplay() ?? rawImage
-        }
-        return rawImage
-    }
-
-    private func loadImage(url: URL, context: PageContext?) async {
+    private func loadImage(url: URL, context: PageContext?, forceRefresh: Bool = false) async {
         let width = pageWidth
-        let request = await Self.makeImageRequest(
-            url: url,
-            context: context,
-            source: source,
-            pageWidth: width
-        )
+        let memKey = memoryCacheKey(for: width)
         let displayScale = await MainActor.run { UIScreen.main.scale }
 
-        // Store current image request for reload functionality
-        self.currentImageRequest = request
-
-        let maxAttempts = url.isFileURL ? 1 : 3
-        let retryDelaysNs: [UInt64] = [800_000_000, 1_800_000_000]
-
-        for attempt in 0..<maxAttempts {
-            guard !Task.isCancelled else { return }
-
-            if attempt > 0 {
-                // Evict stale or partially cached failure before retrying automatically
-                clearCurrentImageCache()
-                let delayNs = retryDelaysNs[min(attempt - 1, retryDelaysNs.count - 1)]
-                try? await Task.sleep(nanoseconds: delayNs)
-                guard !Task.isCancelled else { return }
-                await self.progressView.setProgress(value: 0, withAnimation: false)
-            }
-
-            let imageTask = ImagePipeline.shared.loadImage(
-                with: request,
-                progress: { [weak progressView] _, completed, total in
-                    guard let progressView, total > 0 else { return }
-                    Task { @MainActor in
-                        progressView.setProgress(value: Float(completed) / Float(total), withAnimation: false)
-                    }
-                },
-                completion: { _ in }
-            )
-            self.imageTask = imageTask
-
-            do {
-                let response = try await ReaderNetworkRecovery.awaitImageResponse(
-                    imageTask,
-                    timeoutNanoseconds: 25_000_000_000
-                )
-                guard !Task.isCancelled else { return }
-                Task {
-                    await ReaderNetworkRecovery.shared.recordImageSuccess(host: url.host)
-                }
-                let isGIF = response.container.type == .gif
-                let prepared = await Task.detached(priority: .userInitiated) {
-                    Self.prepareDecodedImage(
-                        response.image,
-                        isGIF: isGIF,
-                        pageWidth: width,
-                        displayScale: displayScale
-                    )
-                }.value
-                let gifData = isGIF ? response.container.data : nil
-                await MainActor.run {
-                    guard !Task.isCancelled else { return }
-                    self.image = prepared
-                    if let gifData {
-                        self.imageNode.animate(withGIFData: gifData)
-                    }
-                    if self.isNodeLoaded {
-                        self.displayPage()
-                    }
-                }
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-
-                let recoverable = ReaderNetworkRecovery.isRecoverableNetworkError(error)
-                if !url.isFileURL {
-                    await ReaderNetworkRecovery.shared.recordImageFailure(
-                        host: url.host,
-                        source: source,
-                        isTimeoutOrNetwork: recoverable
-                    )
-                }
-
-                if let pipelineError = error as? ImagePipeline.Error {
-                    switch pipelineError {
-                        case .dataLoadingFailed, .dataIsEmpty:
-                            // we can still send to image processor even if the request failed
-                            if request.userInfo[.processesKey] as? Bool == true {
-                                let processor = request.processors.first(where: { $0 is PageInterceptorProcessor }) as? PageInterceptorProcessor
-                                if let processor {
-                                    let result = await Task.detached {
-                                        try? processor.processWithoutImage(request: request)
-                                    }.value
-
-                                    guard !Task.isCancelled else { return }
-
-                                    if let result {
-                                        let resultImage = result.image
-                                        let gifData = result.type == .gif ? result.data : nil
-                                        await MainActor.run {
-                                            guard !Task.isCancelled else { return }
-                                            self.image = resultImage
-                                            if let gifData {
-                                                self.imageNode.animate(withGIFData: gifData)
-                                            }
-                                            if self.isNodeLoaded {
-                                                self.displayPage()
-                                            }
-                                        }
-                                        return
-                                    }
-                                }
-                            }
-                        default:
-                            break
-                    }
-                }
-            }
+        if !forceRefresh, let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
+            await applyDecodedPage(cached)
+            return
         }
 
+        if url.isFileURL {
+            do {
+                let decoded = try await ReaderPageDecoder.decodeLocalFile(
+                    url: url,
+                    pageWidth: width,
+                    displayScale: displayScale,
+                    prepareForWebtoon: true
+                )
+                guard !Task.isCancelled else { return }
+                chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, cacheKey: memKey)
+                await applyDecodedPage(decoded)
+            } catch {
+                guard !Task.isCancelled else { return }
+                await showLoadFailure()
+            }
+            return
+        }
+
+        do {
+            let payload = try await chapterLoader.loadPagePayload(
+                chapterKey: chapterKey,
+                page: page,
+                source: source,
+                forceRefresh: forceRefresh
+            ) { [weak progressView] completed, total in
+                guard let progressView, total > 0 else { return }
+                let value = Float(completed) / Float(total)
+                Task { @MainActor in
+                    progressView.setProgress(value: value, withAnimation: false)
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let decoded = try await ReaderPageDecoder.decode(
+                payload: payload,
+                url: url,
+                source: source,
+                pageContext: context,
+                pageWidth: width,
+                displayScale: displayScale,
+                prepareForWebtoon: true
+            )
+            guard !Task.isCancelled else { return }
+            chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, cacheKey: memKey)
+            await applyDecodedPage(decoded)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let source, source.features.processesPages {
+                if let fallback = await ReaderPageDecoder.decodeWithInterceptorWithoutImage(
+                    url: url,
+                    source: source,
+                    pageContext: context,
+                    pageWidth: width,
+                    displayScale: displayScale,
+                    prepareForWebtoon: true
+                ) {
+                    guard !Task.isCancelled else { return }
+                    chapterCache.storeDecodedPage(fallback, chapterKey: chapterKey, cacheKey: memKey)
+                    await applyDecodedPage(fallback)
+                    return
+                }
+            }
+            await showLoadFailure()
+        }
+    }
+
+    @MainActor
+    private func applyDecodedPage(_ decoded: ReaderDecodedPage) {
         guard !Task.isCancelled else { return }
-        await showLoadFailure()
+        self.image = decoded.image
+        if let gifData = decoded.gifData {
+            self.imageNode.animate(withGIFData: gifData)
+        }
+        if self.isNodeLoaded {
+            self.displayPage()
+        }
     }
 
     private func loadImage(base64: String) async {
@@ -800,7 +711,7 @@ extension ReaderWebtoonPageNode {
         }
     }
 
-    private func loadImage(zipURL: URL, filePath: String) async {
+    private func loadImage(zipURL: URL, filePath: String, forceRefresh: Bool = false) async {
         guard let extractedURL = await self.temporaryPageStore.storeArchiveEntry(
             from: zipURL,
             path: filePath
@@ -808,7 +719,7 @@ extension ReaderWebtoonPageNode {
             await showLoadFailure()
             return
         }
-        await loadImage(url: extractedURL, context: nil)
+        await loadImage(url: extractedURL, context: nil, forceRefresh: forceRefresh)
     }
 
     private func loadText(_ text: String) {
@@ -832,7 +743,6 @@ extension ReaderWebtoonPageNode {
             let alreadyDisplayed = displayedImageIdentifier == imageId
                 && isMountedWithSize
                 && imageNode.alpha >= 0.99
-            progressNode.isHidden = true
             retryButtonNode.isHidden = true
             retryButtonNode.isUserInteractionEnabled = false
 
@@ -867,10 +777,10 @@ extension ReaderWebtoonPageNode {
             }
 
             if alreadyDisplayed {
+                progressNode.isHidden = true
                 return
             }
         } else if let text {
-            progressNode.isHidden = true
             retryButtonNode.isHidden = true
             retryButtonNode.isUserInteractionEnabled = false
             textNode.content = MarkdownView(text)
@@ -910,11 +820,13 @@ extension ReaderWebtoonPageNode {
             lastLaidOutRatio = targetRatio
             Task { @MainActor in
                 guard self.image != nil else { return }
-                if self.imageNode.alpha < 1 {
-                    UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .curveEaseOut]) {
-                        self.imageNode.alpha = 1
-                    }
-                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.imageNode.alpha = 1
+                self.progressNode.isHidden = true
+                self.retryButtonNode.isHidden = true
+                self.retryButtonNode.isUserInteractionEnabled = false
+                CATransaction.commit()
             }
             return
         }
@@ -1081,12 +993,13 @@ extension ReaderWebtoonPageNode {
         text = nil
 
         // Reload the image using the original page data
-        await loadPage()
+        await loadPage(forceRefresh: true)
         return image != nil || text != nil
     }
 
     /// Clears the cache entry for the current image
     private func clearCurrentImageCache() {
+        chapterCache.removePage(chapterKey: chapterKey, pageKey: page.key)
         let settingsKey = ImageProcessingSettingsKey.getProcessorSettingsKey()
         // Handle different image types
         if let urlString = page.imageURL, let url = URL(string: urlString) {

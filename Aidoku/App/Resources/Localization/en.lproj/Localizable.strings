@@ -973,3 +973,10 @@
 "SEARCH_SOURCE_TIMEOUT" = "Timed out (8s)";
 "SEARCH_SOURCE_FAILED" = "Request failed";
 "SEARCH_RETRY_ALL" = "Retry All";
+"PRELOAD_FULL_CHAPTER" = "Sequential Chapter Preload";
+"PRELOAD_FULL_CHAPTER_SUBTITLE" = "Preload pages in order, auto-clean on exit or next chapter";
+"HORIZONTAL_SCRUB_SPEED" = "Horizontal Scrub Speed";
+"HORIZONTAL_SCRUB_SPEED_SLOW" = "Slow (0.6x)";
+"HORIZONTAL_SCRUB_SPEED_STANDARD" = "Standard (1.0x)";
+"HORIZONTAL_SCRUB_SPEED_FAST" = "Fast (1.5x)";
+"HORIZONTAL_SCRUB_SPEED_VERY_FAST" = "Very Fast (2.2x)";

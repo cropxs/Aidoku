@@ -7,11 +7,12 @@
 
 import AidokuRunner
 import AsyncDisplayKit
-import Nuke
 import UIKit
 
 class ReaderWebtoonViewController: ZoomableCollectionViewController {
     let viewModel: ReaderWebtoonViewModel
+    let chapterCache: ReaderChapterCache
+    let chapterLoader: ReaderChapterLoader
     weak var delegate: ReaderHoldingDelegate?
 
     var chapter: AidokuRunner.Chapter?
@@ -34,7 +35,6 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var loadingPrevious = false
     private var loadingNext = false
     private var isTrimmingChapters = false
-    private var warmUpTask: Task<Void, Never>?
 
     // The chapters currently shown in the reader view
     var chapters: [AidokuRunner.Chapter] = []
@@ -67,6 +67,9 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     // Stores the last calculated page number
     private var previousPage = 0
     private var lastPreloadCheckOffsetY: CGFloat = -.greatestFiniteMagnitude
+    private var scrubSettledOffsetY: CGFloat?
+    private var scrubSettledUntil: CFTimeInterval = 0
+    private var lastScrubFocusPage: Int?
 
     private var autoScrollDisplayLink: CADisplayLink?
     private var autoScrollLastTimestamp: CFTimeInterval?
@@ -86,8 +89,25 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         isContentScrolling
     }
 
+    var isUserScrubbing: Bool {
+        isSliding
+    }
+
     func setHorizontalScrubLocked(_ locked: Bool) {
+        if locked {
+            // Stop any active vertical drag/deceleration cleanly so releasing
+            // horizontal scrub never inherits residual vertical velocity or snaps back.
+            let currentOffset = scrollView.contentOffset
+            scrollView.panGestureRecognizer.isEnabled = false
+            scrollView.panGestureRecognizer.isEnabled = true
+            scrollView.setContentOffset(currentOffset, animated: false)
+            collectionNode.contentOffset = currentOffset
+        }
         scrollView.isScrollEnabled = !locked
+    }
+
+    func handlePreviousChapterCacheCleanedUp() {
+        trimDistantChapters()
     }
 
     private(set) var isAutoScrolling = false {
@@ -102,8 +122,12 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     init(
         source: AidokuRunner.Source?,
         manga: AidokuRunner.Manga,
-        temporaryPageStore: ReaderTemporaryPageStore
+        temporaryPageStore: ReaderTemporaryPageStore,
+        chapterCache: ReaderChapterCache,
+        chapterLoader: ReaderChapterLoader
     ) {
+        self.chapterCache = chapterCache
+        self.chapterLoader = chapterLoader
         self.viewModel = ReaderWebtoonViewModel(
             source: source,
             manga: manga,
@@ -114,7 +138,6 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     deinit {
         autoScrollDisplayLink?.invalidate()
-        warmUpTask?.cancel()
     }
 
     override func configure() {
@@ -128,11 +151,11 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         // Keep display & preload buffers balanced so scrolling stays smooth without
         // retaining excessive offscreen bitmaps or ignoring iOS low-memory pressure.
         let fullDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.5)
-        let minimumDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 0.75, trailingBufferScreenfuls: 0.25)
+        let minimumDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.5)
         let lowMemoryDisplay = ASRangeTuningParameters(leadingBufferScreenfuls: 0.5, trailingBufferScreenfuls: 0.25)
 
         let fullPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 2, trailingBufferScreenfuls: 0.75)
-        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.25, trailingBufferScreenfuls: 0.5)
+        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.5, trailingBufferScreenfuls: 0.5)
         let lowMemoryPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.25)
 
         defaultPreloadTuning = fullPreload
@@ -217,8 +240,12 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         addObserver(forName: UIApplication.didReceiveMemoryWarningNotification.rawValue) { [weak self] _ in
             LogManager.logger.warn("Received memory warning in webtoon reader")
 
-            // clear image memory cache
-            ImagePipeline.shared.configuration.imageCache?.removeAll()
+            self?.chapterCache.clearMemoryCache()
+            if let loader = self?.chapterLoader {
+                Task {
+                    await loader.pauseBackgroundPreload(seconds: 6)
+                }
+            }
             // drop chapters far from the current one; their pages are
             // reloaded from the disk cache / source if the user goes back
             self?.trimDistantChapters(force: true)
@@ -364,7 +391,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     private func applyVerticalScrollMode() {
         scrollView.decelerationRate = verticalScrollMode.decelerationRate
-        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.25, trailingBufferScreenfuls: 0.5)
+        let minimumPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1.5, trailingBufferScreenfuls: 0.5)
         let lowMemoryPreload = ASRangeTuningParameters(leadingBufferScreenfuls: 1, trailingBufferScreenfuls: 0.25)
         switch verticalScrollMode {
             case .standard, .snappyPaging:
@@ -482,6 +509,8 @@ extension ReaderWebtoonViewController {
 extension ReaderWebtoonViewController {
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         super.scrollViewWillBeginDragging(scrollView)
+        scrubSettledOffsetY = nil
+        scrubSettledUntil = 0
         dragStartContentOffsetY = scrollView.contentOffset.y
         // A new drag may move to the next/previous chapter once.
         didMoveChapterDuringCurrentScroll = false
@@ -558,10 +587,27 @@ extension ReaderWebtoonViewController {
         // update page number reusing the already-queried pagePath
         let activeChapterIndex = self.chapter.flatMap { chapters.firstIndex(of: $0) } ?? chapterIndex
         let page = pageNumber(for: pagePath, chapterIndex: activeChapterIndex)
-        let pageDidChange = previousPage != page
+
+        var shouldSuppressPageSync = false
+        if scrubSettledUntil > 0 {
+            if !scrollView.isDragging && !scrollView.isDecelerating && !isAutoScrolling && CACurrentMediaTime() < scrubSettledUntil {
+                shouldSuppressPageSync = true
+            } else if scrollView.isDragging || scrollView.isDecelerating || isAutoScrolling || CACurrentMediaTime() >= scrubSettledUntil {
+                scrubSettledUntil = 0
+                scrubSettledOffsetY = nil
+            }
+        }
+
+        let pageDidChange = !shouldSuppressPageSync && previousPage != page
         if pageDidChange {
             previousPage = page
             delegate?.setCurrentPage(page, position: nil)
+            if let activeChapter = self.chapter {
+                let focusIndex = max(0, page - 1)
+                Task { [chapterLoader] in
+                    await chapterLoader.updateFocus(chapterKey: activeChapter.key, pageIndex: focusIndex)
+                }
+            }
         }
 
         if isCapturingScreenshot {
@@ -989,7 +1035,14 @@ extension ReaderWebtoonViewController {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
 
-        warmUpLeadingPages(Array(preloadedPages.prefix(2)))
+        Task { [chapterLoader, source = viewModel.source] in
+            await chapterLoader.registerNextChapterPreview(
+                chapterKey: nextChapter.key,
+                pages: preloadedPages,
+                count: 6,
+                source: source
+            )
+        }
 
         var chapterPages = preloadedPages + [Page(
             type: .nextInfoPage,
@@ -1041,30 +1094,6 @@ extension ReaderWebtoonViewController {
         CATransaction.commit()
     }
 
-    private func warmUpLeadingPages(_ leadingPages: [Page]) {
-        warmUpTask?.cancel()
-        guard !leadingPages.isEmpty else { return }
-        let source = viewModel.source
-        let pageWidth = collectionNode.bounds.width
-        warmUpTask = Task {
-            for page in leadingPages where page.type == .imagePage {
-                guard !Task.isCancelled else { return }
-                guard let urlString = page.imageURL, let url = URL(string: urlString), !url.isFileURL else {
-                    continue
-                }
-                let request = await ReaderWebtoonPageNode.makeImageRequest(
-                    url: url,
-                    context: page.context,
-                    source: source,
-                    pageWidth: pageWidth
-                )
-                guard !Task.isCancelled else { return }
-                // Warm disk cache without holding extra decoded bitmaps in RAM.
-                _ = try? await ImagePipeline.shared.data(for: request)
-            }
-        }
-    }
-
     /// Switch current chapter to previous
     func movePreviousChapter() {
         guard
@@ -1079,9 +1108,18 @@ extension ReaderWebtoonViewController {
         else { return }
         self.chapter = chapter
         updateDoubleTapZoomSetting()
+        let imagePages = pages.filter { $0.type == .imagePage }
         delegate?.setChapter(chapter)
-        delegate?.setPages(pages.filter({ $0.type == .imagePage }))
+        delegate?.setPages(imagePages)
         viewModel.setPages(chapter: chapter, pages: pages)
+        Task { [chapterLoader, source = viewModel.source] in
+            await chapterLoader.registerChapter(
+                chapterKey: chapter.key,
+                pages: imagePages,
+                startIndex: max(imagePages.count - 1, 0),
+                source: source
+            )
+        }
         trimDistantChapters()
     }
 
@@ -1099,9 +1137,18 @@ extension ReaderWebtoonViewController {
         else { return }
         self.chapter = chapter
         updateDoubleTapZoomSetting()
+        let imagePages = pages.filter { $0.type == .imagePage }
         delegate?.setChapter(chapter)
-        delegate?.setPages(pages.filter({ $0.type == .imagePage }))
+        delegate?.setPages(imagePages)
         viewModel.setPages(chapter: chapter, pages: pages)
+        Task { [chapterLoader, source = viewModel.source] in
+            await chapterLoader.registerChapter(
+                chapterKey: chapter.key,
+                pages: imagePages,
+                startIndex: 0,
+                source: source
+            )
+        }
         trimDistantChapters()
     }
 
@@ -1157,54 +1204,123 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
         scrollView.setContentOffset(offset, animated: animated)
     }
 
-    func sliderMoved(value: CGFloat) {
-        isSliding = true
-
-        // get slider area
+    private func targetOffsetAndPage(forSliderValue value: CGFloat) -> (offsetY: CGFloat, targetPage: Int)? {
         guard
             let chapter = chapter,
             let chapterIndex = chapters.firstIndex(of: chapter),
-            let layout = self.collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout,
+            let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout,
             let currentPages = pages[safe: chapterIndex]
-        else { return }
-
-        var offset: CGFloat = 0
-        for idx in 0..<chapterIndex {
-            offset += layout.getHeightFor(section: idx)
-        }
+        else { return nil }
 
         let hasStartInfo = currentPages.first?.type != .imagePage
         let hasEndInfo = currentPages.last?.type != .imagePage
+        let firstImageItem = hasStartInfo ? 1 : 0
+        let imagePageCount = currentPages.count - (hasStartInfo ? 1 : 0) - (hasEndInfo ? 1 : 0)
+        guard imagePageCount > 0 else { return nil }
 
-        if hasStartInfo {
-            offset += layout.getHeightFor(section: chapterIndex, range: 0..<1)
+        let clampedValue = min(max(value, 0), 1)
+
+        func topY(forImageIndex imageIdx: Int) -> CGFloat {
+            let item = firstImageItem + imageIdx
+            if let attr = layout.layoutAttributesForItem(at: IndexPath(item: item, section: chapterIndex)) {
+                return attr.frame.minY
+            }
+            var y: CGFloat = 0
+            for sec in 0..<chapterIndex {
+                y += layout.getHeightFor(section: sec)
+            }
+            if item > 0 {
+                y += layout.getHeightFor(section: chapterIndex, range: 0..<item)
+            }
+            return y
         }
 
-        let height = max(
-            0,
-            layout.getHeightFor(
-                section: chapterIndex,
-                range: (hasStartInfo ? 1 : 0)..<currentPages.count - (hasEndInfo ? 1 : 0)
-            ) - collectionNode.bounds.height
-        )
+        let rawY: CGFloat
+        let targetPage: Int
+        if imagePageCount == 1 {
+            rawY = topY(forImageIndex: 0)
+            targetPage = 1
+        } else {
+            // Map slider value linearly across page indices (consistent with the toolbar's
+            // (page - 1) / (totalPages - 1) progress scale), so uneven loaded vs placeholder
+            // heights never cause the viewport or slider thumb to snap backward on release.
+            let exactPos = clampedValue * CGFloat(imagePageCount - 1)
+            let lowerIdx = min(max(Int(floor(exactPos)), 0), imagePageCount - 1)
+            let upperIdx = min(lowerIdx + 1, imagePageCount - 1)
+            let fraction = exactPos - CGFloat(lowerIdx)
+            let lowerY = topY(forImageIndex: lowerIdx)
+            let upperY = upperIdx == lowerIdx ? lowerY : topY(forImageIndex: upperIdx)
+            rawY = lowerY + (upperY - lowerY) * fraction
+            targetPage = min(max(Int(round(exactPos)) + 1, 1), imagePageCount)
+        }
 
-        scrollView.setContentOffset(
-            CGPoint(x: collectionNode.contentOffset.x, y: offset + height * value),
-            animated: false
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(
+            minY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
         )
+        return (min(max(rawY, minY), maxY), targetPage)
+    }
 
-        let page = getCurrentPage()
-        delegate?.displayPage(page)
+    func sliderMoved(value: CGFloat) {
+        isSliding = true
+        restorePreloadRange()
+
+        guard let (targetY, targetPage) = targetOffsetAndPage(forSliderValue: value) else { return }
+        let targetOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
+        scrollView.setContentOffset(targetOffset, animated: false)
+        collectionNode.contentOffset = targetOffset
+
+        delegate?.displayPage(targetPage)
+
+        if lastScrubFocusPage != targetPage, let chapter {
+            lastScrubFocusPage = targetPage
+            let focusIndex = max(0, targetPage - 1)
+            Task { [chapterLoader] in
+                await chapterLoader.updateFocus(chapterKey: chapter.key, pageIndex: focusIndex)
+            }
+        }
     }
 
     func sliderStopped(value: CGFloat) {
-        isSliding = false
-        scrollViewDidScroll(collectionNode.view)
+        let clampedValue = min(max(value, 0), 1)
+        if let (targetY, targetPage) = targetOffsetAndPage(forSliderValue: clampedValue) {
+            let targetOffset = CGPoint(x: scrollView.contentOffset.x, y: targetY)
+            scrollView.setContentOffset(targetOffset, animated: false)
+            collectionNode.contentOffset = targetOffset
+
+            scrubSettledOffsetY = targetY
+            scrubSettledUntil = CACurrentMediaTime() + 1.2
+            isSliding = false
+            isScrolling = false
+            lastScrubFocusPage = nil
+            previousPage = targetPage
+
+            delegate?.setCurrentPage(targetPage, position: nil)
+            // Keep the slider thumb locked to the exact scrubbed position instead of
+            // snapping back to a discrete page tick or midpoint-recalculated offset.
+            delegate?.setSliderOffset(clampedValue)
+
+            if let chapter {
+                let focusIndex = max(0, targetPage - 1)
+                Task { [chapterLoader] in
+                    await chapterLoader.updateFocus(chapterKey: chapter.key, pageIndex: focusIndex)
+                }
+            }
+            if infinite {
+                checkNextChapterPreloadIfNeeded()
+            }
+        } else {
+            isSliding = false
+            lastScrubFocusPage = nil
+            scrollViewDidScroll(scrollView)
+        }
     }
 
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
-        warmUpTask?.cancel()
-        warmUpTask = nil
+        scrubSettledOffsetY = nil
+        scrubSettledUntil = 0
+        lastScrubFocusPage = nil
         let isChapterChange = chapter.id != self.chapter?.id
         self.chapter = chapter
         updateDoubleTapZoomSetting()
@@ -1231,6 +1347,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                 return
             }
             let sourceId = viewModel.source?.key ?? viewModel.manga.sourceKey
+            let imagePages = viewModel.pages
             pages = [[
                 Page(
                     type: .prevInfoPage,
@@ -1238,7 +1355,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                     chapterId: chapter.key,
                     index: -1
                 )
-            ] + viewModel.pages + [
+            ] + imagePages + [
                 Page(
                     type: .nextInfoPage,
                     sourceId: sourceId,
@@ -1250,8 +1367,19 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             var startPage = startPage
             if startPage < 1 {
                 startPage = 1
-            } else if startPage > viewModel.pages.count {
-                startPage = viewModel.pages.count
+            } else if startPage > imagePages.count {
+                startPage = imagePages.count
+            }
+
+            // Immediately start sequential chapter loading without waiting for the user to scroll.
+            let focusIndex = max(0, startPage - 1)
+            Task { [chapterLoader, source = viewModel.source] in
+                await chapterLoader.registerChapter(
+                    chapterKey: chapter.key,
+                    pages: imagePages,
+                    startIndex: focusIndex,
+                    source: source
+                )
             }
 
             await collectionNode.reloadData()
@@ -1264,6 +1392,8 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                 animated: false
             )
             scrollView.contentOffset = collectionNode.contentOffset
+            // Activate full Texture preload range immediately on chapter open.
+            restorePreloadRange()
             if infinite {
                 checkNextChapterPreloadIfNeeded()
             }
@@ -1306,6 +1436,7 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
         var page = pages[indexPath.section][indexPath.item]
         if page.type == .imagePage {
             // image page
+            let sectionChapterKey = chapters[safe: indexPath.section]?.key ?? page.chapterId
             return { [weak self] in
                 guard
                     let self,
@@ -1316,7 +1447,10 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
                 let cell = ReaderWebtoonPageNode(
                     source: self.viewModel.source,
                     page: page,
+                    chapterKey: sectionChapterKey,
                     temporaryPageStore: temporaryPageStore,
+                    chapterCache: self.chapterCache,
+                    chapterLoader: self.chapterLoader,
                     pillarboxLayoutState: self.pillarboxLayoutState
                 )
                 cell.delegate = self

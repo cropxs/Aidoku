@@ -18,6 +18,8 @@ class ReaderPageView: UIView {
     weak var parent: UIViewController?
 
     private let temporaryPageStore: ReaderTemporaryPageStore
+    private let chapterCache: ReaderChapterCache?
+    private let chapterLoader: ReaderChapterLoader?
 
     let imageView = GIFImageView()
     let progressView = CircularProgressView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
@@ -39,6 +41,7 @@ class ReaderPageView: UIView {
     private var imageWidthConstraint: NSLayoutConstraint?
     private var imageHeightConstraint: NSLayoutConstraint?
     private var imageTask: ImageTask?
+    private var chapterLoadTask: Task<Bool, Never>?
     private var sourceId: String?
     private var shouldShowLiveTextButton = false
     @available(iOS 16.0, *)
@@ -61,15 +64,30 @@ class ReaderPageView: UIView {
     private var currentPage: Page?
     private var currentImageRequest: ImageRequest?
 
-    init(temporaryPageStore: ReaderTemporaryPageStore) {
+    init(
+        temporaryPageStore: ReaderTemporaryPageStore,
+        chapterCache: ReaderChapterCache? = nil,
+        chapterLoader: ReaderChapterLoader? = nil
+    ) {
         self.temporaryPageStore = temporaryPageStore
+        self.chapterCache = chapterCache
+        self.chapterLoader = chapterLoader
         super.init(frame: .zero)
         configure()
         constrain()
     }
 
-    convenience init(parent: UIViewController?, temporaryPageStore: ReaderTemporaryPageStore) {
-        self.init(temporaryPageStore: temporaryPageStore)
+    convenience init(
+        parent: UIViewController?,
+        temporaryPageStore: ReaderTemporaryPageStore,
+        chapterCache: ReaderChapterCache? = nil,
+        chapterLoader: ReaderChapterLoader? = nil
+    ) {
+        self.init(
+            temporaryPageStore: temporaryPageStore,
+            chapterCache: chapterCache,
+            chapterLoader: chapterLoader
+        )
         self.parent = parent
     }
 
@@ -78,6 +96,7 @@ class ReaderPageView: UIView {
     }
 
     deinit {
+        chapterLoadTask?.cancel()
         cancelDictionaryTextAnalysis()
     }
 
@@ -217,12 +236,29 @@ extension ReaderPageView {
         )
     }
 
-    func setPageImage(url: URL, context: PageContext? = nil, sourceId: String? = nil) async -> Bool {
+    func setPageImage(url: URL, context: PageContext? = nil, sourceId: String? = nil, forceRefresh: Bool = false) async -> Bool {
         // remove text view if it exists
         if let textView {
             textView.view.removeFromSuperview()
             textView.didMove(toParent: nil)
             self.textView = nil
+        }
+
+        if
+            !url.isFileURL,
+            let chapterCache,
+            let chapterLoader,
+            let page = currentPage
+        {
+            return await loadRemotePageWithChapterLoader(
+                page: page,
+                url: url,
+                context: context,
+                sourceId: sourceId,
+                chapterCache: chapterCache,
+                chapterLoader: chapterLoader,
+                forceRefresh: forceRefresh
+            )
         }
 
         let request: ImageRequest
@@ -261,6 +297,108 @@ extension ReaderPageView {
         }
 
         return await startImageTask(request)
+    }
+
+    private func loadRemotePageWithChapterLoader(
+        page: Page,
+        url: URL,
+        context: PageContext?,
+        sourceId: String?,
+        chapterCache: ReaderChapterCache,
+        chapterLoader: ReaderChapterLoader,
+        forceRefresh: Bool
+    ) async -> Bool {
+        chapterLoadTask?.cancel()
+
+        let screenWidth = UIScreen.main.bounds.width
+        let displayScale = UIScreen.main.scale
+        let memKey = chapterCache.decodedMemoryCacheKey(
+            chapterKey: page.chapterId,
+            pageKey: page.key,
+            widthBucket: max(Int(round(screenWidth)), 0)
+        )
+
+        if !forceRefresh, let cached = chapterCache.cachedDecodedPage(chapterKey: page.chapterId, cacheKey: memKey) {
+            progressView.isHidden = true
+            setPageImage(cached.image, gifData: cached.gifData)
+            completion?(true)
+            return true
+        }
+
+        if imageView.image == nil {
+            progressView.setProgress(value: 0, withAnimation: false)
+            progressView.isHidden = false
+        }
+
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            defer { self.progressView.isHidden = true }
+
+            let source: AidokuRunner.Source? = if let sourceId {
+                await SourceManager.shared.source(for: sourceId)
+            } else {
+                nil
+            }
+
+            do {
+                let payload = try await chapterLoader.loadPagePayload(
+                    chapterKey: page.chapterId,
+                    page: page,
+                    source: source,
+                    forceRefresh: forceRefresh
+                ) { [weak self] completed, total in
+                    guard total > 0 else { return }
+                    let value = Float(completed) / Float(total)
+                    Task { @MainActor [weak self] in
+                        self?.progressView.setProgress(value: value, withAnimation: false)
+                    }
+                }
+                guard !Task.isCancelled else { return false }
+
+                let decoded = try await ReaderPageDecoder.decode(
+                    payload: payload,
+                    url: url,
+                    source: source,
+                    pageContext: context,
+                    pageWidth: screenWidth,
+                    displayScale: displayScale,
+                    prepareForWebtoon: false
+                )
+                guard !Task.isCancelled else { return false }
+                chapterCache.storeDecodedPage(decoded, chapterKey: page.chapterId, cacheKey: memKey)
+                self.setPageImage(decoded.image, gifData: decoded.gifData)
+                self.completion?(true)
+                return true
+            } catch is CancellationError {
+                return false
+            } catch {
+                guard !Task.isCancelled else { return false }
+                if let source, source.features.processesPages {
+                    if let fallback = await ReaderPageDecoder.decodeWithInterceptorWithoutImage(
+                        url: url,
+                        source: source,
+                        pageContext: context,
+                        pageWidth: screenWidth,
+                        displayScale: displayScale,
+                        prepareForWebtoon: false
+                    ) {
+                        guard !Task.isCancelled else { return false }
+                        chapterCache.storeDecodedPage(fallback, chapterKey: page.chapterId, cacheKey: memKey)
+                        self.setPageImage(fallback.image, gifData: fallback.gifData)
+                        self.completion?(true)
+                        return true
+                    }
+                }
+                self.completion?(false)
+                return false
+            }
+        }
+        chapterLoadTask = task
+        let result = await task.value
+        if chapterLoadTask == task {
+            chapterLoadTask = nil
+        }
+        return result
     }
 
     private func startImageTask(_ request: ImageRequest) async -> Bool {
@@ -632,6 +770,16 @@ extension ReaderPageView {
         // Clear the current image to show loading state
         imageView.image = nil
 
+        if
+            let urlString = currentPage.imageURL,
+            let url = URL(string: urlString),
+            !url.isFileURL,
+            chapterCache != nil,
+            chapterLoader != nil
+        {
+            return await setPageImage(url: url, context: currentPage.context, sourceId: sourceId, forceRefresh: true)
+        }
+
         // Reload the image using the original page data
         return await setPage(currentPage, sourceId: sourceId)
     }
@@ -639,6 +787,7 @@ extension ReaderPageView {
     /// Clears the cache entry for the current image
     private func clearCurrentImageCache() {
         guard let currentPage else { return }
+        chapterCache?.removePage(chapterKey: currentPage.chapterId, pageKey: currentPage.key)
 
         let settingsKey = ImageProcessingSettingsKey.getProcessorSettingsKey()
         // Handle different image types

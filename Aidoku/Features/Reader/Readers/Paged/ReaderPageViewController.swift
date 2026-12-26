@@ -78,7 +78,9 @@ class ReaderPageViewController: BaseObservingViewController {
     init(
         type: PageType,
         delegate: ReaderHoldingDelegate?,
-        temporaryPageStore: ReaderTemporaryPageStore? = nil
+        temporaryPageStore: ReaderTemporaryPageStore? = nil,
+        chapterCache: ReaderChapterCache? = nil,
+        chapterLoader: ReaderChapterLoader? = nil
     ) {
         self.type = type
         self.delegate = delegate
@@ -92,7 +94,12 @@ class ReaderPageViewController: BaseObservingViewController {
                 guard let temporaryPageStore else {
                     fatalError("ReaderPageViewController with type page requires a temporary page store")
                 }
-                pageView = ReaderPageView(parent: self, temporaryPageStore: temporaryPageStore)
+                pageView = ReaderPageView(
+                    parent: self,
+                    temporaryPageStore: temporaryPageStore,
+                    chapterCache: chapterCache,
+                    chapterLoader: chapterLoader
+                )
         }
     }
 

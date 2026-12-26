@@ -24,8 +24,8 @@ class ReaderToolbarView: UIView {
         didSet { updatePageLabels() }
     }
 
-    /// Tapped when the bottom-left chapter button is used.
-    var onChapterListTap: (() -> Void)?
+    /// Tapped when the bottom-left close button is used.
+    var onCloseTap: (() -> Void)?
     /// Tapped when the bottom "previous chapter" button is used.
     var onPreviousChapterTap: (() -> Void)?
     /// Tapped when the bottom "next chapter" button is used.
@@ -86,14 +86,16 @@ class ReaderToolbarView: UIView {
         return label
     }()
 
-    private lazy var chapterButton: UIButton = {
-        // Icon only, no text: the list icon is the chapter list button.
+    private lazy var closeButton: UIButton = {
         var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: "list.bullet")
+        configuration.image = UIImage(
+            systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        )
         configuration.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
         let button = UIButton(configuration: configuration)
-        button.accessibilityLabel = NSLocalizedString("CHAPTER")
-        button.addTarget(self, action: #selector(chapterButtonTapped), for: .touchUpInside)
+        button.accessibilityLabel = NSLocalizedString("CLOSE_READER")
+        button.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
         return button
     }()
 
@@ -169,7 +171,7 @@ class ReaderToolbarView: UIView {
         addSubview(sliderView)
         addSubview(sliderBubbleView)
 
-        addSubview(chapterButton)
+        addSubview(closeButton)
         addSubview(previousChapterButton)
         addSubview(nextChapterButton)
     }
@@ -178,7 +180,7 @@ class ReaderToolbarView: UIView {
         mangaChapterLabel.translatesAutoresizingMaskIntoConstraints = false
         incognitoModeLabel.translatesAutoresizingMaskIntoConstraints = false
         currentPageLabel.translatesAutoresizingMaskIntoConstraints = false
-        chapterButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
         previousChapterButton.translatesAutoresizingMaskIntoConstraints = false
         nextChapterButton.translatesAutoresizingMaskIntoConstraints = false
         sliderView.translatesAutoresizingMaskIntoConstraints = false
@@ -202,14 +204,14 @@ class ReaderToolbarView: UIView {
             incognitoModeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             incognitoModeLabel.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
-            chapterButton.leadingAnchor.constraint(equalTo: incognitoModeLabel.trailingAnchor, constant: 8),
-            chapterButton.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
+            closeButton.leadingAnchor.constraint(equalTo: incognitoModeLabel.trailingAnchor, constant: 8),
+            closeButton.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
             previousChapterButton.trailingAnchor.constraint(equalTo: nextChapterButton.leadingAnchor, constant: -14),
             previousChapterButton.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
             centeredPageConstraint,
-            currentPageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: chapterButton.trailingAnchor, constant: 8),
+            currentPageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: closeButton.trailingAnchor, constant: 8),
             currentPageLabel.trailingAnchor.constraint(lessThanOrEqualTo: previousChapterButton.leadingAnchor, constant: -8),
             currentPageLabel.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -19),
 
@@ -241,9 +243,12 @@ class ReaderToolbarView: UIView {
     }
 
     // allow slider thumb to be touched outside bounds, and taps
-    // anywhere on the slider's own strip (not just on the 9pt track)
-    // to reach it so they can jump to the tapped position
+    // anywhere on the slider's expanded vertical strip (without overlapping
+    // the bottom action buttons) to reach it accurately
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if sliderView.frame.insetBy(dx: -8, dy: -16).contains(point) {
+            return sliderView
+        }
         for subview in subviews where subview is ReaderSliderView {
             if subview.bounds.contains(convert(point, to: subview))
                 || subview.subviews.contains(where: { $0.bounds.contains(convert(point, to: $0)) }) {
@@ -253,9 +258,9 @@ class ReaderToolbarView: UIView {
         return super.hitTest(point, with: event)
     }
 
-    @objc private func chapterButtonTapped() {
-        animateTap(on: chapterButton)
-        onChapterListTap?()
+    @objc private func closeButtonTapped() {
+        animateTap(on: closeButton)
+        onCloseTap?()
     }
 
     @objc private func previousChapterButtonTapped() {
@@ -382,8 +387,7 @@ final class ReaderSliderExtensionView: UIControl {
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        guard let slider, let touch else { return }
-        slider.endTracking(touch, with: event)
+        slider?.endTracking(touch, with: event)
     }
 
     override func cancelTracking(with event: UIEvent?) {

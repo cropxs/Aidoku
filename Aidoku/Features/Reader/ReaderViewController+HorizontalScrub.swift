@@ -10,6 +10,7 @@ import UIKit
 
 struct HorizontalScrubState {
     var startValue: CGFloat = 0
+    var lastValue: CGFloat = 0
     var anchorTranslationX: CGFloat = 0
     var isPendingActivation = false
     var isActive = false
@@ -237,23 +238,31 @@ extension ReaderViewController {
                 guard horizontalScrubState.isActive else { return }
                 let translationX = translation.x - horizontalScrubState.anchorTranslationX
                 let span = max(view.bounds.width * 0.9, 280)
-                let rawDelta = translationX / span
+                let speedMultiplier = AppSettings.reader.horizontalScrubSpeed.get().multiplier
+                let rawDelta = (translationX / span) * speedMultiplier
                 let signedDelta = toolbarView.sliderView.direction == .backward ? -rawDelta : rawDelta
                 let nextValue = min(max(horizontalScrubState.startValue + signedDelta, 0), 1)
 
+                horizontalScrubState.lastValue = nextValue
                 toolbarView.sliderView.currentValue = nextValue
                 reader?.sliderMoved(value: nextValue)
                 updateScrubHud(totalPages: totalPages, progress: nextValue)
 
             case .ended, .cancelled, .failed:
                 horizontalScrubState.isPendingActivation = false
-                setVerticalScrollEnabled(true)
 
-                guard horizontalScrubState.isActive else { return }
+                guard horizontalScrubState.isActive else {
+                    setVerticalScrollEnabled(true)
+                    return
+                }
                 horizontalScrubState.isActive = false
 
-                let finalValue = toolbarView.sliderView.currentValue
+                let finalValue = horizontalScrubState.lastValue
+                toolbarView.sliderView.currentValue = finalValue
+                // Settle reader position BEFORE unlocking vertical scrolling so residual
+                // touch motion or deceleration never pulls the offset backward on release.
                 reader?.sliderStopped(value: finalValue)
+                setVerticalScrollEnabled(true)
                 updateScrubHud(totalPages: totalPages, progress: finalValue)
 
                 let shouldAutoHideBottomBar = horizontalScrubState.revealedBottomBarForScrub && statusBarHidden
@@ -289,6 +298,7 @@ extension ReaderViewController {
         horizontalScrubState.isActive = true
         horizontalScrubState.anchorTranslationX = anchorTranslationX
         horizontalScrubState.startValue = toolbarView.sliderView.currentValue
+        horizontalScrubState.lastValue = horizontalScrubState.startValue
 
         if let webtoon = reader as? ReaderWebtoonViewController {
             webtoon.pauseAutoScroll()

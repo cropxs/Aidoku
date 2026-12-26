@@ -12,6 +12,8 @@ import VisionKit
 class ReaderPagedViewController: BaseObservingViewController {
 
     let viewModel: ReaderPagedViewModel
+    let chapterCache: ReaderChapterCache
+    let chapterLoader: ReaderChapterLoader
 
     weak var delegate: ReaderHoldingDelegate?
 
@@ -86,8 +88,12 @@ class ReaderPagedViewController: BaseObservingViewController {
     init(
         source: AidokuRunner.Source?,
         manga: AidokuRunner.Manga,
-        temporaryPageStore: ReaderTemporaryPageStore
+        temporaryPageStore: ReaderTemporaryPageStore,
+        chapterCache: ReaderChapterCache,
+        chapterLoader: ReaderChapterLoader
     ) {
+        self.chapterCache = chapterCache
+        self.chapterLoader = chapterLoader
         self.viewModel = ReaderPagedViewModel(
             source: source,
             manga: manga,
@@ -119,6 +125,12 @@ class ReaderPagedViewController: BaseObservingViewController {
             LogManager.logger.warn("Received memory warning")
             Self.clearSplitPageCache()
             self?.pagePrefetcher.reset()
+            self?.chapterCache.clearMemoryCache()
+            if let loader = self?.chapterLoader {
+                Task {
+                    await loader.pauseBackgroundPreload(seconds: 6)
+                }
+            }
             guard
                 let self,
                 let viewController = pageViewController.viewControllers?.first,
@@ -326,7 +338,9 @@ extension ReaderPagedViewController {
         let page = ReaderPageViewController(
             type: .page,
             delegate: delegate,
-            temporaryPageStore: viewModel.temporaryPageStore
+            temporaryPageStore: viewModel.temporaryPageStore,
+            chapterCache: chapterCache,
+            chapterLoader: chapterLoader
         )
         page.pageView?.imageView.addInteraction(UIContextMenuInteraction(delegate: self))
         if #available(iOS 18.0, *) {
@@ -496,11 +510,11 @@ extension ReaderPagedViewController {
                 previewController.setPage(firstPage, sourceId: sourceKey)
             }
 
-            await pagePrefetcher.prefetch(
-                pages: pages,
-                count: pageCount,
+            await chapterLoader.registerNextChapterPreview(
                 chapterKey: nextChapter.key,
-                sourceKey: sourceKey
+                pages: pages,
+                count: max(pageCount, 5),
+                source: viewModel.source
             )
         }
     }
@@ -897,13 +911,17 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
     }
 
     func sliderMoved(value: CGFloat) {
-        let displayPage = Int(round(value * CGFloat(displayPageCount - 1))) + 1
+        guard displayPageCount > 0 else { return }
+        let clamped = min(max(value, 0), 1)
+        let displayPage = Int(round(clamped * CGFloat(max(displayPageCount - 1, 0)))) + 1
         let actualPage = actualPageIndex(from: displayPage)
         delegate?.displayPage(actualPage)
     }
 
     func sliderStopped(value: CGFloat) {
-        let displayPage = Int(round(value * CGFloat(displayPageCount - 1))) + 1
+        guard displayPageCount > 0 else { return }
+        let clamped = min(max(value, 0), 1)
+        let displayPage = Int(round(clamped * CGFloat(max(displayPageCount - 1, 0)))) + 1
         move(toPage: displayPage, animated: false)
     }
 
@@ -949,6 +967,16 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
                 }
 
                 let clampedStart = max(startPage, 1)
+                let focusIndex = max(0, min(clampedStart, viewModel.pages.count) - 1)
+                let chapterPages = viewModel.pages
+                Task { [chapterLoader, source = viewModel.source] in
+                    await chapterLoader.registerChapter(
+                        chapterKey: chapter.key,
+                        pages: chapterPages,
+                        startIndex: focusIndex,
+                        source: source
+                    )
+                }
                 let targetPage: Int
                 if
                     splitWideImages,
@@ -1021,8 +1049,7 @@ extension ReaderPagedViewController: UIPageViewControllerDelegate {
         guard
             completed,
             let viewController = pageViewController.viewControllers?.first,
-            let currentIndex = getIndex(of: viewController, pos: .first),
-            pagesToPreload > 0
+            let currentIndex = getIndex(of: viewController, pos: .first)
         else {
             return
         }
@@ -1073,8 +1100,15 @@ extension ReaderPagedViewController: UIPageViewControllerDelegate {
                 } else {
                     delegate?.setCurrentPage(actualPage, position: nil)
                 }
+                if let chapter {
+                    let focusIndex = max(0, actualPage - 1)
+                    Task { [chapterLoader] in
+                        await chapterLoader.updateFocus(chapterKey: chapter.key, pageIndex: focusIndex)
+                    }
+                }
                 // preload 1 before and pagesToPreload ahead
-                loadPages(in: page - 1 - (usesDoublePages ? 1 : 0)...page + pagesToPreload + (usesDoublePages ? 1 : 0))
+                let preloadAhead = max(pagesToPreload, 1)
+                loadPages(in: page - 1 - (usesDoublePages ? 1 : 0)...page + preloadAhead + (usesDoublePages ? 1 : 0))
 
                 if
                     usesDoublePages,

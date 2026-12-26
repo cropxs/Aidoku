@@ -316,6 +316,17 @@ extension ReaderSettingsView {
             )
             SettingView(
                 setting: .init(
+                    key: AppSettings.reader.horizontalScrubSpeed.key,
+                    title: NSLocalizedString("HORIZONTAL_SCRUB_SPEED"),
+                    notification: .init(AppSettings.reader.horizontalScrubSpeed.key),
+                    value: .select(.init(
+                        values: ReaderSettings.HorizontalScrubSpeed.allCases.map(\.rawValue),
+                        titles: ReaderSettings.HorizontalScrubSpeed.allCases.map(\.title)
+                    ))
+                )
+            )
+            SettingView(
+                setting: .init(
                     key: AppSettings.reader.verticalScrollMode.key,
                     title: NSLocalizedString("VERTICAL_SCROLL_MODE"),
                     notification: .init(AppSettings.reader.verticalScrollMode.key),
@@ -325,6 +336,16 @@ extension ReaderSettingsView {
                     ))
                 )
             )
+            if reader != .text {
+                SettingView(
+                    setting: .init(
+                        key: AppSettings.reader.preloadFullChapter.key,
+                        title: NSLocalizedString("PRELOAD_FULL_CHAPTER"),
+                        notification: .init(AppSettings.reader.preloadFullChapter.key),
+                        value: .toggle(.init(subtitle: NSLocalizedString("PRELOAD_FULL_CHAPTER_SUBTITLE")))
+                    )
+                )
+            }
             if reader != .text {
                 SettingView(
                     setting: .init(

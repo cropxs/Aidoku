@@ -24,6 +24,9 @@ class ReaderViewController: BaseObservingViewController {
     var defaultReadingMode: ReadingMode?
     private var tapZone: TapZone?
     let temporaryPageStore = ReaderTemporaryPageStore()
+    let chapterCache = ReaderChapterCache()
+    lazy var chapterLoader = ReaderChapterLoader(cache: chapterCache)
+    var chapterCacheCleanupState = ReaderChapterCacheCleanupState()
 
     private var chapterList: [AidokuRunner.Chapter]
     private var chaptersToMark: [AidokuRunner.Chapter] = []
@@ -234,8 +237,9 @@ class ReaderViewController: BaseObservingViewController {
     }
 
     deinit {
-        Task { [temporaryPageStore] in
+        Task { [temporaryPageStore, chapterLoader] in
             await temporaryPageStore.removeAll()
+            await chapterLoader.cancelAllAndClear()
         }
     }
 
@@ -243,15 +247,7 @@ class ReaderViewController: BaseObservingViewController {
         node.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = false
 
-        let closeButton = UIButton(type: .system)
-        closeButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
-            for: .normal
-        )
-        closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
-        navigationItem.leftBarButtonItems = [
-            UIBarButtonItem(customView: makeTopBarPillButton(closeButton, width: 44))
-        ]
+        navigationItem.leftBarButtonItems = [makeTopBarLeftChapterListItem()]
 
         let screenshotButton = UIButton(type: .system)
         screenshotButton.setImage(
@@ -307,7 +303,7 @@ class ReaderViewController: BaseObservingViewController {
         // as before), ~45pt between them.
         toolbarView.sliderView.addTarget(self, action: #selector(sliderMoved(_:)), for: .valueChanged)
         toolbarView.sliderView.addTarget(self, action: #selector(sliderStopped(_:)), for: .editingDidEnd)
-        toolbarView.onChapterListTap = { [weak self] in self?.openChapterList() }
+        toolbarView.onCloseTap = { [weak self] in self?.close() }
         toolbarView.onPreviousChapterTap = { [weak self] in self?.previousChapter() }
         toolbarView.onNextChapterTap = { [weak self] in self?.nextChapter() }
         toolbarView.translatesAutoresizingMaskIntoConstraints = false
@@ -517,9 +513,7 @@ class ReaderViewController: BaseObservingViewController {
             let visible = self.reader is ReaderWebtoonViewController && UserDefaults.standard.bool(forKey: "Reader.autoScroll")
             self.updateAutoScrollButtonPosition(visible: visible, animated: true)
         }
-        addObserver(forName: AppSettings.reader.verticalScrollMode.key) { [weak self] _ in
-            self?.handleVerticalScrollModeDidChange()
-        }
+        observeReaderQuickModeSettings()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -568,6 +562,13 @@ class ReaderViewController: BaseObservingViewController {
             await MainActor.run {
                 GitHubSyncManager.shared.scheduleSync(delaySeconds: 0.8)
             }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true {
+            cleanupReaderCacheOnExit()
         }
     }
 
@@ -827,9 +828,7 @@ extension ReaderViewController {
     }
 
     @objc func close() {
-        Task {
-            await temporaryPageStore.removeAll()
-        }
+        cleanupReaderCacheOnExit()
         dismiss(animated: true)
     }
 
@@ -891,14 +890,20 @@ extension ReaderViewController {
                     toolbarView.sliderView.direction = .forward
                 }
                 if !(reader is ReaderPagedViewController) {
-                    pageController = ReaderPagedViewController(source: source, manga: manga, temporaryPageStore: temporaryPageStore)
+                    pageController = ReaderPagedViewController(
+                        source: source, manga: manga, temporaryPageStore: temporaryPageStore,
+                        chapterCache: chapterCache, chapterLoader: chapterLoader
+                    )
                 } else {
                     pageController = nil
                 }
             case .scroll:
                 toolbarView.sliderView.direction = .forward
                 if !(reader is ReaderWebtoonViewController) {
-                    pageController = ReaderWebtoonViewController(source: source, manga: manga, temporaryPageStore: temporaryPageStore)
+                    pageController = ReaderWebtoonViewController(
+                        source: source, manga: manga, temporaryPageStore: temporaryPageStore,
+                        chapterCache: chapterCache, chapterLoader: chapterLoader
+                    )
                 } else {
                     pageController = nil
                 }
@@ -1245,6 +1250,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
 
         self.chapter = chapter
         self.chaptersToMark = [chapter]
+        handleChapterCacheDidSwitch(from: oldChapter, to: chapter)
         configureBarToggleTapGestures()
         configureDictionaryLookupGesture()
         configureDictionaryOverlayInteractionMode()
@@ -1275,6 +1281,7 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
         currentPosition = position
         toolbarView.currentPage = page
         toolbarView.updateSliderPosition()
+        handleChapterCachePageProgress(page: page, totalPages: totalPages)
         if pagedScreenshotCaptureState != nil {
             recordPagedCapturePages(pages)
         }

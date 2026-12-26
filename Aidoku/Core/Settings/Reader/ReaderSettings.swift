@@ -11,7 +11,9 @@ struct ReaderSettings: Sendable {
             autoScrollPosition,
             upscaleQuality,
             horizontalScrubMode,
-            verticalScrollMode
+            horizontalScrubSpeed,
+            verticalScrollMode,
+            preloadFullChapter
         ]
     }
 
@@ -20,5 +22,7 @@ struct ReaderSettings: Sendable {
     let autoScrollPosition = SettingsKey<AutoScrollPosition>("Reader.autoScrollPosition", default: .right)
     let upscaleQuality = SettingsKey<UpscaleQuality>("Reader.upscaleQuality", default: .fast)
     let horizontalScrubMode = SettingsKey<HorizontalScrubMode>("Reader.horizontalScrubMode", default: .scrollLocked)
+    let horizontalScrubSpeed = SettingsKey<HorizontalScrubSpeed>("Reader.horizontalScrubSpeed", default: .standard)
     let verticalScrollMode = SettingsKey<VerticalScrollMode>("Reader.verticalScrollMode", default: .standard)
+    let preloadFullChapter = SettingsKey<Bool>("Reader.preloadFullChapter", default: true)
 }

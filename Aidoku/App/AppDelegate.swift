@@ -214,6 +214,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         MangaManager.shared.register()
 
         ReaderTemporaryPageStore.removeAllSessions()
+        ReaderChapterCache.removeAllSessions()
 
         Task {
             await LibraryIndexStore.shared.ensureLoaded()

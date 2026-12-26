@@ -247,7 +247,9 @@ final class SyncPrefsTracker {
             timestamps[key] = item.updatedAtMs
             writeValue(item, forKey: key)
             if key == AppSettings.reader.horizontalScrubMode.key
-                || key == AppSettings.reader.verticalScrollMode.key {
+                || key == AppSettings.reader.horizontalScrubSpeed.key
+                || key == AppSettings.reader.verticalScrollMode.key
+                || key == AppSettings.reader.preloadFullChapter.key {
                 NotificationCenter.default.post(name: NSNotification.Name(key), object: nil)
             }
         }
@@ -313,6 +315,7 @@ final class SyncPrefsTracker {
         }
         for (readerKey, defaultVal) in [
             (AppSettings.reader.horizontalScrubMode.key, AppSettings.reader.horizontalScrubMode.get().rawValue),
+            (AppSettings.reader.horizontalScrubSpeed.key, AppSettings.reader.horizontalScrubSpeed.get().rawValue),
             (AppSettings.reader.verticalScrollMode.key, AppSettings.reader.verticalScrollMode.get().rawValue)
         ] where out[readerKey] == nil {
             let value = defaults.string(forKey: readerKey) ?? defaultVal
@@ -320,6 +323,15 @@ final class SyncPrefsTracker {
                 kind: .string,
                 value: value,
                 updatedAtMs: timestamps[readerKey] ?? 0
+            )
+        }
+        let preloadKey = AppSettings.reader.preloadFullChapter.key
+        if out[preloadKey] == nil {
+            let preloadVal = AppSettings.reader.preloadFullChapter.get()
+            out[preloadKey] = SyncPrefValue(
+                kind: .bool,
+                value: preloadVal ? "1" : "0",
+                updatedAtMs: timestamps[preloadKey] ?? 0
             )
         }
         return out
