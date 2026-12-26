@@ -32,7 +32,16 @@ struct Page: Hashable {
     var description: String?
 
     var key: String {
-        "\(chapterId)|\(index)"
+        if let imageURL, !imageURL.isEmpty {
+            if let zipURL, !zipURL.isEmpty {
+                return "\(chapterId)|\(index)|\(zipURL)|\(imageURL)"
+            }
+            return "\(chapterId)|\(index)|\(imageURL)"
+        }
+        if let base64, !base64.isEmpty {
+            return "\(chapterId)|\(index)|b64:\(base64.count):\(base64.prefix(32))"
+        }
+        return "\(chapterId)|\(index)"
     }
 
     var isTextPage: Bool {
@@ -42,6 +51,8 @@ struct Page: Hashable {
     func hash(into hasher: inout Hasher) {
         hasher.combine(chapterId)
         hasher.combine(index)
+        hasher.combine(imageURL)
+        hasher.combine(zipURL)
     }
 }
 

@@ -71,8 +71,14 @@ class ReaderPagedViewModel {
         let isDownloaded = DownloadManager.shared.isChapterDownloaded(chapter: identifier)
         if isDownloaded {
             return await DownloadManager.shared.getDownloadedPages(for: identifier)
-                .map {
-                    $0.toOld(sourceId: sourceId, chapterId: chapter.key, language: language)
+                .enumerated()
+                .map { idx, page in
+                    page.toOld(
+                        sourceId: sourceId,
+                        chapterId: chapter.key,
+                        index: idx,
+                        language: language
+                    )
                 }
         } else {
             guard let source else { return [] }
@@ -96,9 +102,11 @@ class ReaderPagedViewModel {
 
             // iterate in reverse so pages with image data are dropped
             while let sourcePage = sourcePages.popLast() {
+                let pageIndex = sourcePages.count
                 var page = sourcePage.toOld(
                     sourceId: sourceId,
                     chapterId: chapter.key,
+                    index: pageIndex,
                     language: language
                 )
                 if
@@ -107,7 +115,7 @@ class ReaderPagedViewModel {
                     let fileURL = await temporaryPageStore.store(
                         image,
                         chapterKey: chapter.key,
-                        pageIndex: sourcePages.count
+                        pageIndex: pageIndex
                     )
                 {
                     page.image = nil

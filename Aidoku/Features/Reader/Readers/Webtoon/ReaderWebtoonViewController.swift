@@ -1107,6 +1107,8 @@ extension ReaderWebtoonViewController {
             pages.contains(where: { $0.type == .imagePage })
         else { return }
         self.chapter = chapter
+        scrubSettledUntil = 0
+        scrubSettledOffsetY = nil
         updateDoubleTapZoomSetting()
         let imagePages = pages.filter { $0.type == .imagePage }
         delegate?.setChapter(chapter)
@@ -1136,6 +1138,8 @@ extension ReaderWebtoonViewController {
             pages.contains(where: { $0.type == .imagePage })
         else { return }
         self.chapter = chapter
+        scrubSettledUntil = 0
+        scrubSettledOffsetY = nil
         updateDoubleTapZoomSetting()
         let imagePages = pages.filter { $0.type == .imagePage }
         delegate?.setChapter(chapter)
@@ -1254,10 +1258,11 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             targetPage = min(max(Int(round(exactPos)) + 1, 1), imagePageCount)
         }
 
+        let contentHeight = max(scrollView.contentSize.height, layout.collectionViewContentSize.height)
         let minY = -scrollView.adjustedContentInset.top
         let maxY = max(
             minY,
-            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+            contentHeight - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
         )
         return (min(max(rawY, minY), maxY), targetPage)
     }

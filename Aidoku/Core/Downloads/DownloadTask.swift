@@ -235,10 +235,11 @@ extension DownloadTask {
             pages = ((try? await source.getPageList(
                 manga: download.manga,
                 chapter: download.chapter
-            )) ?? []).map {
-                $0.toOld(
+            )) ?? []).enumerated().map { idx, page in
+                page.toOld(
                     sourceId: source.key,
                     chapterId: download.chapterIdentifier.chapterKey,
+                    index: idx,
                     language: language
                 )
             }

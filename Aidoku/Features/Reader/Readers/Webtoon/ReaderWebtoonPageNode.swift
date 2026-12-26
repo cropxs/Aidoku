@@ -331,6 +331,19 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
         }
 
         CATransaction.commit()
+
+        // Mark above-viewport offset preservation BEFORE completing the transition so
+        // VerticalContentOffsetPreservingLayout.prepare() keeps the visible cell pinned.
+        if
+            let indexPath,
+            let collectionNode = owningNode as? ASCollectionNode,
+            let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout,
+            let yOffset = collectionNode.collectionViewLayout.layoutAttributesForItem(at: indexPath)?.frame.origin.y,
+            yOffset < collectionNode.contentOffset.y
+        {
+            layout.preserveOffsetAcrossChangeAbove()
+        }
+
         context.completeTransition(true)
 
         if let delegate = self.delegate {
@@ -340,17 +353,6 @@ class ReaderWebtoonPageNode: BaseObservingCellNode {
                     delegate.scrollView.contentOffset = delegate.collectionNode.contentOffset
                 }
             }
-        }
-
-        // handle inserting cell above
-        guard
-            let indexPath,
-            let collectionNode = owningNode as? ASCollectionNode,
-            let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout,
-            let yOffset = collectionNode.collectionViewLayout.layoutAttributesForItem(at: indexPath)?.frame.origin.y
-        else { return }
-        if yOffset < collectionNode.contentOffset.y {
-            layout.preserveOffsetAcrossChangeAbove()
         }
     }
 }
@@ -435,6 +437,17 @@ extension ReaderWebtoonPageNode {
 }
 
 extension ReaderWebtoonPageNode {
+    @MainActor
+    private func effectivePageWidth() -> CGFloat {
+        if calculatedSize.width > 0 {
+            return calculatedSize.width
+        }
+        if let width = delegate?.collectionNode.bounds.width, width > 0 {
+            return width
+        }
+        return UIScreen.main.bounds.width
+    }
+
     private func memoryCacheKey(for width: CGFloat) -> String {
         let widthBucket = max(Int(round(width)), 0)
         return chapterCache.decodedMemoryCacheKey(
@@ -448,8 +461,9 @@ extension ReaderWebtoonPageNode {
         guard pageLoadTask == nil, image == nil, text == nil else { return }
 
         // Synchronous memory-cache fast path prevents spinner / black flashes when scrolling back.
-        if page.image == nil, page.text == nil, page.base64 == nil {
-            let memKey = memoryCacheKey(for: pageWidth)
+        if Thread.isMainThread, page.image == nil, page.text == nil, page.base64 == nil {
+            let width = MainActor.assumeIsolated { effectivePageWidth() }
+            let memKey = memoryCacheKey(for: width)
             if let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
                 self.image = cached.image
                 if let gifData = cached.gifData {
@@ -481,7 +495,8 @@ extension ReaderWebtoonPageNode {
         guard image == nil, text == nil, !Task.isCancelled else { return }
 
         if !forceRefresh, page.image == nil, page.text == nil, page.base64 == nil {
-            let memKey = memoryCacheKey(for: pageWidth)
+            let width = await MainActor.run { self.effectivePageWidth() }
+            let memKey = memoryCacheKey(for: width)
             if let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
                 await MainActor.run {
                     guard !Task.isCancelled else { return }
@@ -498,6 +513,7 @@ extension ReaderWebtoonPageNode {
         }
 
         await MainActor.run {
+            guard !Task.isCancelled else { return }
             imageNode.alpha = 0
             textNode.alpha = 0
             progressNode.isHidden = false
@@ -505,6 +521,7 @@ extension ReaderWebtoonPageNode {
             retryButtonNode.isHidden = true
             retryButtonNode.isUserInteractionEnabled = false
         }
+        guard !Task.isCancelled else { return }
 
         if let image = page.image {
             self.image = image
@@ -552,9 +569,8 @@ extension ReaderWebtoonPageNode {
     }
 
     private func loadImage(url: URL, context: PageContext?, forceRefresh: Bool = false) async {
-        let width = pageWidth
+        let (width, displayScale) = await MainActor.run { (self.effectivePageWidth(), UIScreen.main.scale) }
         let memKey = memoryCacheKey(for: width)
-        let displayScale = await MainActor.run { UIScreen.main.scale }
 
         if !forceRefresh, let cached = chapterCache.cachedDecodedPage(chapterKey: chapterKey, cacheKey: memKey) {
             await applyDecodedPage(cached)
@@ -570,7 +586,7 @@ extension ReaderWebtoonPageNode {
                     prepareForWebtoon: true
                 )
                 guard !Task.isCancelled else { return }
-                chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, cacheKey: memKey)
+                chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, pageKey: page.key, cacheKey: memKey)
                 await applyDecodedPage(decoded)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -585,11 +601,12 @@ extension ReaderWebtoonPageNode {
                 page: page,
                 source: source,
                 forceRefresh: forceRefresh
-            ) { [weak progressView] completed, total in
-                guard let progressView, total > 0 else { return }
+            ) { [weak self] completed, total in
+                guard total > 0 else { return }
                 let value = Float(completed) / Float(total)
-                Task { @MainActor in
-                    progressView.setProgress(value: value, withAnimation: false)
+                Task { @MainActor [weak self] in
+                    guard let self, self.isNodeLoaded else { return }
+                    self.progressView.setProgress(value: value, withAnimation: false)
                 }
             }
             guard !Task.isCancelled else { return }
@@ -604,7 +621,7 @@ extension ReaderWebtoonPageNode {
                 prepareForWebtoon: true
             )
             guard !Task.isCancelled else { return }
-            chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, cacheKey: memKey)
+            chapterCache.storeDecodedPage(decoded, chapterKey: chapterKey, pageKey: page.key, cacheKey: memKey)
             await applyDecodedPage(decoded)
         } catch is CancellationError {
             return
@@ -620,7 +637,7 @@ extension ReaderWebtoonPageNode {
                     prepareForWebtoon: true
                 ) {
                     guard !Task.isCancelled else { return }
-                    chapterCache.storeDecodedPage(fallback, chapterKey: chapterKey, cacheKey: memKey)
+                    chapterCache.storeDecodedPage(fallback, chapterKey: chapterKey, pageKey: page.key, cacheKey: memKey)
                     await applyDecodedPage(fallback)
                     return
                 }

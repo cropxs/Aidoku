@@ -271,6 +271,7 @@ actor ReaderChapterLoader {
         let pageIndex: Int
         var isPriority: Bool
         var waiterCount: Int
+        var isFinished = false
         var task: Task<ReaderCachedPagePayload, Error>?
         var progressHandlers: [UUID: @Sendable (Int64, Int64) -> Void] = [:]
 
@@ -440,7 +441,7 @@ actor ReaderChapterLoader {
 
         let token = UUID()
         let entry: InFlightEntry
-        if let existing = inFlight[downloadKey] {
+        if let existing = inFlight[downloadKey], !existing.isFinished {
             existing.isPriority = true
             existing.waiterCount += 1
             if let onProgress {
@@ -698,91 +699,92 @@ extension ReaderChapterLoader {
         let pageContext = page.context
 
         entry.task = Task<ReaderCachedPagePayload, Error> { [weak self] in
-            defer {
-                Task { [weak self] in
-                    await self?.completeEntry(key: key, entry: entry)
-                }
-            }
-
-            guard let urlString = pageImageURL, let url = URL(string: urlString) else {
-                throw ReaderChapterLoaderError.invalidURL
-            }
-
-            let processesPages = source?.features.processesPages == true
-            let retryDelaysNs: [UInt64] = [600_000_000, 1_500_000_000]
-            var lastError: Error = ReaderChapterLoaderError.emptyData
-
-            for attempt in 0..<maxAttempts {
-                try Task.checkCancellation()
-
-                if attempt > 0 {
-                    let delay = retryDelaysNs[min(attempt - 1, retryDelaysNs.count - 1)]
-                    try await Task.sleep(nanoseconds: delay)
-                    try Task.checkCancellation()
+            do {
+                guard let urlString = pageImageURL, let url = URL(string: urlString) else {
+                    throw ReaderChapterLoaderError.invalidURL
                 }
 
-                let urlRequest: URLRequest
-                if let source {
-                    urlRequest = await ReaderNetworkRecovery.withTimeout(nanoseconds: 15_000_000_000) {
-                        await source.getModifiedImageRequest(url: url, context: pageContext)
-                    } ?? URLRequest(url: url)
-                } else {
-                    urlRequest = URLRequest(url: url)
-                }
+                let processesPages = source?.features.processesPages == true
+                let retryDelaysNs: [UInt64] = [600_000_000, 1_500_000_000]
+                var lastError: Error = ReaderChapterLoaderError.emptyData
 
-                do {
-                    let payload = try await fetcher.fetch(
-                        request: urlRequest,
-                        timeoutSeconds: 20
-                    ) { [weak self] completed, total in
-                        Task { [weak self] in
-                            await self?.notifyProgress(key: key, completed: completed, total: total)
-                        }
-                    }
-
+                for attempt in 0..<maxAttempts {
                     try Task.checkCancellation()
 
-                    if !processesPages {
-                        if !(200...299).contains(payload.statusCode) {
-                            throw ReaderChapterLoaderError.httpStatus(payload.statusCode)
-                        }
-                        if payload.data.isEmpty {
-                            throw ReaderChapterLoaderError.emptyData
-                        }
+                    if attempt > 0 {
+                        let delay = retryDelaysNs[min(attempt - 1, retryDelaysNs.count - 1)]
+                        try await Task.sleep(nanoseconds: delay)
+                        try Task.checkCancellation()
                     }
 
-                    await cache.storePayload(
-                        payload,
-                        chapterKey: key.chapterKey,
-                        pageKey: key.pageKey,
-                        saveMetadata: processesPages
-                    )
-                    await self?.recordFetchSuccess(host: url.host)
-                    return payload
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    lastError = error
-                    let isRecoverable = ReaderNetworkRecovery.isRecoverableNetworkError(error)
-                    await self?.recordFetchFailure(
-                        host: url.host,
-                        source: source,
-                        isRecoverable: isRecoverable
-                    )
-                    if
-                        !isRecoverable,
-                        case let ReaderChapterLoaderError.httpStatus(code) = error,
-                        (400...499).contains(code),
-                        code != 408,
-                        code != 429
-                    {
-                        break
+                    let urlRequest: URLRequest
+                    if let source {
+                        urlRequest = await ReaderNetworkRecovery.withTimeout(nanoseconds: 15_000_000_000) {
+                            await source.getModifiedImageRequest(url: url, context: pageContext)
+                        } ?? URLRequest(url: url)
+                    } else {
+                        urlRequest = URLRequest(url: url)
+                    }
+
+                    do {
+                        let payload = try await fetcher.fetch(
+                            request: urlRequest,
+                            timeoutSeconds: 20
+                        ) { [weak self] completed, total in
+                            Task { [weak self] in
+                                await self?.notifyProgress(key: key, completed: completed, total: total)
+                            }
+                        }
+
+                        try Task.checkCancellation()
+
+                        if !processesPages {
+                            if !(200...299).contains(payload.statusCode) {
+                                throw ReaderChapterLoaderError.httpStatus(payload.statusCode)
+                            }
+                            if payload.data.isEmpty {
+                                throw ReaderChapterLoaderError.emptyData
+                            }
+                        }
+
+                        await cache.storePayload(
+                            payload,
+                            chapterKey: key.chapterKey,
+                            pageKey: key.pageKey,
+                            saveMetadata: processesPages
+                        )
+                        await self?.recordFetchSuccess(host: url.host)
+                        await self?.completeEntry(key: key, entry: entry)
+                        return payload
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                        let isRecoverable = ReaderNetworkRecovery.isRecoverableNetworkError(error)
+                        await self?.recordFetchFailure(
+                            host: url.host,
+                            source: source,
+                            isRecoverable: isRecoverable
+                        )
+                        if
+                            !isRecoverable,
+                            case let ReaderChapterLoaderError.httpStatus(code) = error,
+                            (400...499).contains(code),
+                            code != 408,
+                            code != 429
+                        {
+                            break
+                        }
                     }
                 }
-            }
 
-            await self?.markBackgroundFailureIfNeeded(key: key, entry: entry)
-            throw lastError
+                await self?.markBackgroundFailureIfNeeded(key: key, entry: entry)
+                await self?.completeEntry(key: key, entry: entry)
+                throw lastError
+            } catch {
+                await self?.completeEntry(key: key, entry: entry)
+                throw error
+            }
         }
 
         inFlight[key] = entry
@@ -804,6 +806,8 @@ extension ReaderChapterLoader {
     }
 
     private func completeEntry(key: PageDownloadKey, entry: InFlightEntry) {
+        guard !entry.isFinished else { return }
+        entry.isFinished = true
         if inFlight[key] === entry {
             inFlight.removeValue(forKey: key)
         }

@@ -246,7 +246,12 @@ class ReaderToolbarView: UIView {
     // anywhere on the slider's expanded vertical strip (without overlapping
     // the bottom action buttons) to reach it accurately
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if sliderView.frame.insetBy(dx: -8, dy: -16).contains(point) {
+        guard !isHidden, isUserInteractionEnabled, alpha >= 0.01 else { return nil }
+        if
+            !sliderView.isHidden,
+            sliderView.isUserInteractionEnabled,
+            sliderView.frame.insetBy(dx: -8, dy: -16).contains(point)
+        {
             return sliderView
         }
         for subview in subviews where subview is ReaderSliderView {

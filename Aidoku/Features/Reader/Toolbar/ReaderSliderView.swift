@@ -115,7 +115,7 @@ class ReaderSliderView: UIControl {
     private var touchDownLocation = CGPoint()
     private var dragOffsetX: CGFloat = 0
     private var hasDraggedBeyondSlop = false
-    private static let thumbGrabToleranceX: CGFloat = 12
+    private static let thumbGrabToleranceX: CGFloat = 9
     private static let dragSlopX: CGFloat = 4
 
     override init(frame: CGRect) {

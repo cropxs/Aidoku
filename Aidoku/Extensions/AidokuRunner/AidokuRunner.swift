@@ -390,12 +390,13 @@ extension AidokuRunner.Chapter {
 }
 
 extension AidokuRunner.Page {
-    func toOld(sourceId: String, chapterId: String, language: String?) -> Page {
+    func toOld(sourceId: String, chapterId: String, index: Int = 0, language: String?) -> Page {
         switch content {
             case let .url(url, context):
                 Page(
                     sourceId: sourceId,
                     chapterId: chapterId,
+                    index: index,
                     imageURL: url.absoluteString,
                     language: language,
                     context: context,
@@ -406,6 +407,7 @@ extension AidokuRunner.Page {
                 Page(
                     sourceId: sourceId,
                     chapterId: chapterId,
+                    index: index,
                     text: text,
                     language: language,
                     hasDescription: hasDescription,
@@ -415,6 +417,7 @@ extension AidokuRunner.Page {
                 Page(
                     sourceId: sourceId,
                     chapterId: chapterId,
+                    index: index,
                     image: image.image,
                     language: language,
                     hasDescription: hasDescription,
@@ -424,6 +427,7 @@ extension AidokuRunner.Page {
                 Page(
                     sourceId: sourceId,
                     chapterId: chapterId,
+                    index: index,
                     imageURL: filePath,
                     zipURL: url.absoluteString,
                     language: language,

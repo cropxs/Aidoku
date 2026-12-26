@@ -299,6 +299,13 @@ extension ReaderPageView {
         return await startImageTask(request)
     }
 
+    func cancelPendingLoad() {
+        chapterLoadTask?.cancel()
+        chapterLoadTask = nil
+        imageTask?.cancel()
+        imageTask = nil
+    }
+
     private func loadRemotePageWithChapterLoader(
         page: Page,
         url: URL,
@@ -364,15 +371,15 @@ extension ReaderPageView {
                     displayScale: displayScale,
                     prepareForWebtoon: false
                 )
-                guard !Task.isCancelled else { return false }
-                chapterCache.storeDecodedPage(decoded, chapterKey: page.chapterId, cacheKey: memKey)
+                guard !Task.isCancelled, self.currentPage?.key == page.key else { return false }
+                chapterCache.storeDecodedPage(decoded, chapterKey: page.chapterId, pageKey: page.key, cacheKey: memKey)
                 self.setPageImage(decoded.image, gifData: decoded.gifData)
                 self.completion?(true)
                 return true
             } catch is CancellationError {
                 return false
             } catch {
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled, self.currentPage?.key == page.key else { return false }
                 if let source, source.features.processesPages {
                     if let fallback = await ReaderPageDecoder.decodeWithInterceptorWithoutImage(
                         url: url,
@@ -382,8 +389,8 @@ extension ReaderPageView {
                         displayScale: displayScale,
                         prepareForWebtoon: false
                     ) {
-                        guard !Task.isCancelled else { return false }
-                        chapterCache.storeDecodedPage(fallback, chapterKey: page.chapterId, cacheKey: memKey)
+                        guard !Task.isCancelled, self.currentPage?.key == page.key else { return false }
+                        chapterCache.storeDecodedPage(fallback, chapterKey: page.chapterId, pageKey: page.key, cacheKey: memKey)
                         self.setPageImage(fallback.image, gifData: fallback.gifData)
                         self.completion?(true)
                         return true

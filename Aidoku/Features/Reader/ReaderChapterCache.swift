@@ -67,7 +67,7 @@ final class ReaderChapterCache: @unchecked Sendable {
         return cache
     }()
 
-    private var memoryKeysByChapter: [String: Set<String>] = [:]
+    private var memoryKeysByPage: [String: [String: Set<String>]] = [:]
     private var diskKeysByChapter: [String: Set<String>] = [:]
     private var chapterFolderNames: [String: String] = [:]
     private var chapterEpochs: [String: Int] = [:]
@@ -96,17 +96,17 @@ final class ReaderChapterCache: @unchecked Sendable {
         return box?.value
     }
 
-    func storeDecodedPage(_ page: ReaderDecodedPage, chapterKey: String, cacheKey: String) {
+    func storeDecodedPage(_ page: ReaderDecodedPage, chapterKey: String, pageKey: String, cacheKey: String) {
         lock.lock()
         memoryCache.setObject(ReaderDecodedPageBox(page), forKey: cacheKey as NSString, cost: page.pixelCost)
-        memoryKeysByChapter[chapterKey, default: []].insert(cacheKey)
+        memoryKeysByPage[chapterKey, default: [:]][pageKey, default: []].insert(cacheKey)
         lock.unlock()
     }
 
     func clearMemoryCache() {
         lock.lock()
         memoryCache.removeAllObjects()
-        memoryKeysByChapter.removeAll()
+        memoryKeysByPage.removeAll()
         lock.unlock()
     }
 
@@ -205,17 +205,13 @@ final class ReaderChapterCache: @unchecked Sendable {
 
     func removePage(chapterKey: String, pageKey: String) {
         let (dataURL, metaURL) = fileURLs(chapterKey: chapterKey, pageKey: pageKey)
-        let pageMarker = "|\(pageKey)|"
 
         lock.lock()
         diskKeysByChapter[chapterKey]?.remove(pageKey)
-        if let chapterKeys = memoryKeysByChapter[chapterKey] {
-            var remaining = chapterKeys
-            for key in chapterKeys where key.contains(pageMarker) {
+        if let keys = memoryKeysByPage[chapterKey]?.removeValue(forKey: pageKey) {
+            for key in keys {
                 memoryCache.removeObject(forKey: key as NSString)
-                remaining.remove(key)
             }
-            memoryKeysByChapter[chapterKey] = remaining
         }
         lock.unlock()
 
@@ -230,9 +226,11 @@ final class ReaderChapterCache: @unchecked Sendable {
         chapterEpochs[chapterKey, default: 0] += 1
         let folderName = chapterFolderNames.removeValue(forKey: chapterKey)
         diskKeysByChapter.removeValue(forKey: chapterKey)
-        if let memoryKeys = memoryKeysByChapter.removeValue(forKey: chapterKey) {
-            for key in memoryKeys {
-                memoryCache.removeObject(forKey: key as NSString)
+        if let pagesMap = memoryKeysByPage.removeValue(forKey: chapterKey) {
+            for keys in pagesMap.values {
+                for key in keys {
+                    memoryCache.removeObject(forKey: key as NSString)
+                }
             }
         }
         lock.unlock()
@@ -248,7 +246,7 @@ final class ReaderChapterCache: @unchecked Sendable {
         lock.lock()
         globalEpoch += 1
         memoryCache.removeAllObjects()
-        memoryKeysByChapter.removeAll()
+        memoryKeysByPage.removeAll()
         diskKeysByChapter.removeAll()
         chapterFolderNames.removeAll()
         chapterEpochs.removeAll()
