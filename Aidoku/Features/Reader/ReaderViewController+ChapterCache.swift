@@ -18,6 +18,7 @@ struct ReaderChapterCacheCleanupState {
 extension ReaderViewController {
     func handleChapterCacheDidSwitch(from oldChapter: AidokuRunner.Chapter, to newChapter: AidokuRunner.Chapter) {
         guard oldChapter.key != newChapter.key else { return }
+        cancelHorizontalScrubForChapterSwitch()
 
         chapterCacheCleanupState.pendingCleanupChapterKeys.removeAll { $0 == newChapter.key }
 
@@ -61,6 +62,7 @@ extension ReaderViewController {
     }
 
     func cleanupReaderCacheOnExit() {
+        cancelHorizontalScrubForChapterSwitch()
         guard !chapterCacheCleanupState.didTriggerExitCleanup else { return }
         chapterCacheCleanupState.didTriggerExitCleanup = true
         chapterCacheCleanupState.pendingCleanupChapterKeys.removeAll()

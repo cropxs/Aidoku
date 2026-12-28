@@ -31,9 +31,18 @@ actor ReaderNetworkRecovery {
     private var consecutiveHostFailures: [String: Int] = [:]
     private var lastSessionResetAt: Date = .distantPast
     private var lastSourceRestartAt: [String: Date] = [:]
+    private var activeChapterPageListFetches = 0
 
     private static let sessionResetCooldown: TimeInterval = 12
     private static let sourceRestartCooldown: TimeInterval = 15
+
+    func beginChapterPageListFetch() {
+        activeChapterPageListFetches += 1
+    }
+
+    func endChapterPageListFetch() {
+        activeChapterPageListFetches = max(activeChapterPageListFetches - 1, 0)
+    }
 
     func recordImageSuccess(host: String?) {
         guard let host = host?.lowercased(), !host.isEmpty else { return }
@@ -62,16 +71,19 @@ actor ReaderNetworkRecovery {
         if shouldResetSession {
             lastSessionResetAt = now
             consecutiveHostFailures.removeAll()
-            LogManager.logger.warn("Resetting reader network sessions after repeated image load failures (\(normalizedHost))")
-            await Self.resetActiveSessions()
+            LogManager.logger.warn("Resetting reader image session after repeated image load failures (\(normalizedHost))")
+            await Self.resetImagePipelineSession()
         }
 
-        if let source, failureCount >= 4 {
+        if let source, failureCount >= 4, activeChapterPageListFetches == 0 {
             await recoverSourceIfNeeded(source)
         }
     }
 
-    func recoverSourceIfNeeded(_ source: AidokuRunner.Source) async {
+    func recoverSourceIfNeeded(_ source: AidokuRunner.Source, allowDuringPageListFetch: Bool = false) async {
+        guard allowDuringPageListFetch || activeChapterPageListFetches == 0 else {
+            return
+        }
         let now = Date()
         if let last = lastSourceRestartAt[source.key], now.timeIntervalSince(last) < Self.sourceRestartCooldown {
             return
@@ -82,10 +94,14 @@ actor ReaderNetworkRecovery {
         try? await source.restart()
     }
 
-    static func resetActiveSessions() async {
+    static func resetImagePipelineSession() async {
         if let dataLoader = ImagePipeline.shared.configuration.dataLoader as? DataLoader {
             await resetURLSession(dataLoader.session)
         }
+    }
+
+    static func resetActiveSessions() async {
+        await resetImagePipelineSession()
         await resetURLSession(sourceSession)
     }
 

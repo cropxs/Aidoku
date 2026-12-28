@@ -91,17 +91,29 @@ extension AidokuRunner.Source {
 
     func getModifiedImageRequest(url: URL, context: PageContext?) async -> URLRequest {
         var result: URLRequest
-        if features.providesImageRequests {
+        if features.providesImageRequests, !Task.isCancelled {
+            enum ModifiedRequestOutcome: Sendable {
+                case completed(URLRequest?)
+            }
             let urlString = url.absoluteString
-            if let modified = await ReaderNetworkRecovery.withTimeout(nanoseconds: 10_000_000_000, operation: {
-                try? await self.getImageRequest(url: urlString, context: context)
-            }) {
-                result = modified
-            } else {
-                result = URLRequest(url: url)
-                Task {
-                    await ReaderNetworkRecovery.shared.recoverSourceIfNeeded(self)
-                }
+            let outcome = await ReaderNetworkRecovery.withTimeout(nanoseconds: 10_000_000_000) {
+                let request = try? await self.getImageRequest(url: urlString, context: context)
+                return ModifiedRequestOutcome.completed(request)
+            }
+            switch outcome {
+                case let .completed(modified?):
+                    result = modified
+                case .completed(nil):
+                    result = URLRequest(url: url)
+                case nil:
+                    result = URLRequest(url: url)
+                    // Only recover on a genuine timeout, NEVER when the calling page load was cancelled
+                    // (e.g. during scrubbing or chapter switching, which would kill an in-flight getPageList).
+                    if !Task.isCancelled {
+                        Task {
+                            await ReaderNetworkRecovery.shared.recoverSourceIfNeeded(self)
+                        }
+                    }
             }
         } else {
             result = URLRequest(url: url)

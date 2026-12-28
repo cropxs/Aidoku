@@ -1983,6 +1983,7 @@ extension ReaderViewController {
     /// and the page label clears at once, so the tap reads as accepted
     /// instead of doing nothing until the page list finishes loading.
     private func beginChapterSwitch() {
+        cancelHorizontalScrubForChapterSwitch()
         isSwitchingChapter = true
         toolbarView.isSwitchingChapter = true
         activityIndicator.startAnimating()

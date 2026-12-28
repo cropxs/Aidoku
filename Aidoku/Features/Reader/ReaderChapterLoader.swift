@@ -292,6 +292,7 @@ actor ReaderChapterLoader {
     private var inFlight: [PageDownloadKey: InFlightEntry] = [:]
     private var backgroundPausedUntil: Date = .distantPast
     private var resumePreloadTask: Task<Void, Never>?
+    private var isPausedForChapterSwitch = false
     private var isShutDown = false
 
     private var consecutiveNetworkFailures = 0
@@ -334,11 +335,29 @@ actor ReaderChapterLoader {
             preloadLimit: nil
         )
         activeChapterKey = chapterKey
+        isPausedForChapterSwitch = false
         if nextChapterKey == chapterKey {
             nextChapterKey = nil
         }
 
         cancelDistantBackgroundDownloads(for: chapterKey, focusIndex: clampedFocus)
+        pumpQueue()
+    }
+
+    /// Cancels all in-flight image downloads while preserving cached chapter files on disk,
+    /// freeing the source interpreter and network slots immediately for a chapter switch.
+    func pauseForChapterSwitch() {
+        guard !isShutDown else { return }
+        isPausedForChapterSwitch = true
+        for entry in inFlight.values {
+            entry.task?.cancel()
+        }
+        inFlight.removeAll()
+    }
+
+    func resumeAfterChapterSwitch() {
+        guard !isShutDown else { return }
+        isPausedForChapterSwitch = false
         pumpQueue()
     }
 
@@ -422,7 +441,7 @@ actor ReaderChapterLoader {
         forceRefresh: Bool = false,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws -> ReaderCachedPagePayload {
-        guard !isShutDown else { throw CancellationError() }
+        guard !isShutDown, !isPausedForChapterSwitch else { throw CancellationError() }
 
         let pageKey = page.key
         if !forceRefresh, let cached = await cache.cachedPayload(chapterKey: chapterKey, pageKey: pageKey) {
@@ -515,7 +534,7 @@ actor ReaderChapterLoader {
 // MARK: - Scheduler
 extension ReaderChapterLoader {
     private func pumpQueue() {
-        guard !isShutDown else { return }
+        guard !isShutDown, !isPausedForChapterSwitch else { return }
 
         // 1. Priority front window for the active chapter: focus, +1, +2, +3 in strict order.
         if let activeChapterKey, let activeQueue = chapters[activeChapterKey], !activeQueue.pages.isEmpty {
@@ -827,9 +846,10 @@ extension ReaderChapterLoader {
 
     private func recordFetchFailure(
         host: String?,
-        source: AidokuRunner.Source?,
+        source _: AidokuRunner.Source?,
         isRecoverable: Bool
     ) async {
+        guard !isPausedForChapterSwitch else { return }
         if isRecoverable {
             consecutiveNetworkFailures += 1
         }
@@ -840,11 +860,6 @@ extension ReaderChapterLoader {
             LogManager.logger.warn("Resetting dedicated reader URLSession after repeated failures (\(host ?? "*"))")
             await fetcher.resetSession()
         }
-        await ReaderNetworkRecovery.shared.recordImageFailure(
-            host: host,
-            source: source,
-            isTimeoutOrNetwork: isRecoverable
-        )
     }
 
     private static func isRemoteImagePage(_ page: Page) -> Bool {

@@ -57,6 +57,7 @@ class ReaderPagedViewController: BaseObservingViewController {
     private lazy var pagesToPreload = UserDefaults.standard.integer(forKey: "Reader.pagesToPreload")
     private let pagePrefetcher = ReaderPagePrefetcher()
     private var nextChapterPreloadTask: Task<Void, Never>?
+    private var chapterLoadTask: Task<Void, Never>?
 
     // Split pages tracking
     private var actualPageIndices: [Int] = []
@@ -100,6 +101,11 @@ class ReaderPagedViewController: BaseObservingViewController {
             temporaryPageStore: temporaryPageStore
         )
         super.init()
+    }
+
+    deinit {
+        chapterLoadTask?.cancel()
+        nextChapterPreloadTask?.cancel()
     }
 
     override func configure() {
@@ -926,6 +932,7 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
     }
 
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
+        chapterLoadTask?.cancel()
         let isChapterChange = self.chapter?.id != chapter.id
         if isChapterChange {
             nextChapterPreloadTask?.cancel()
@@ -943,56 +950,66 @@ extension ReaderPagedViewController: ReaderReaderDelegate {
             pageViewController.setViewControllers([placeholder], direction: .forward, animated: false)
         }
         self.chapter = chapter
-        Task {
-            await loadChapter(startPage: startPage, isChapterChange: isChapterChange)
+        chapterLoadTask = Task { [weak self] in
+            guard let self else { return }
+            await self.loadChapter(chapter: chapter, startPage: startPage, isChapterChange: isChapterChange)
         }
     }
 
-    func loadChapter(startPage: Int, isChapterChange: Bool = true) async {
-        guard let chapter else { return }
+    func loadChapter(chapter: AidokuRunner.Chapter, startPage: Int, isChapterChange: Bool = true) async {
+        if isChapterChange {
+            await chapterLoader.pauseForChapterSwitch()
+        }
+        guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+
         await viewModel.loadPages(chapter: chapter)
+        guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+
         delegate?.setPages(viewModel.pages)
-        if !viewModel.pages.isEmpty {
-            await MainActor.run {
-                if !isChapterChange, let key = splitPageCacheKey {
-                    Self.splitStore[key] = nil
-                }
-                splitPages = [:]
-
-                updatePageLayout()
-                loadPageControllers(chapter: chapter)
-
-                if isChapterChange {
-                    resetIsolation()
-                }
-
-                let clampedStart = max(startPage, 1)
-                let focusIndex = max(0, min(clampedStart, viewModel.pages.count) - 1)
-                let chapterPages = viewModel.pages
-                Task { [chapterLoader, source = viewModel.source] in
-                    await chapterLoader.registerChapter(
-                        chapterKey: chapter.key,
-                        pages: chapterPages,
-                        startIndex: focusIndex,
-                        source: source
-                    )
-                }
-                let targetPage: Int
-                if
-                    splitWideImages,
-                    let key = splitPageCacheKey,
-                    let pos = savedSplitPosition(for: key),
-                    pos.page == clampedStart,
-                    splitPages[pos.page] != nil
-                {
-                    let first = firstDisplayPage(forActual: pos.page)
-                    let last = lastDisplayPage(forActual: pos.page)
-                    targetPage = min(first + pos.offset, last)
-                } else {
-                    targetPage = firstDisplayPage(forActual: clampedStart)
-                }
-                move(toPage: max(1, min(targetPage, displayPageCount)), animated: false)
+        if viewModel.pages.isEmpty {
+            await chapterLoader.resumeAfterChapterSwitch()
+            return
+        }
+        await MainActor.run {
+            guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+            if !isChapterChange, let key = splitPageCacheKey {
+                Self.splitStore[key] = nil
             }
+            splitPages = [:]
+
+            updatePageLayout()
+            loadPageControllers(chapter: chapter)
+
+            if isChapterChange {
+                resetIsolation()
+            }
+
+            let clampedStart = max(startPage, 1)
+            let focusIndex = max(0, min(clampedStart, viewModel.pages.count) - 1)
+            let chapterPages = viewModel.pages
+            Task { [chapterLoader, source = viewModel.source] in
+                await chapterLoader.registerChapter(
+                    chapterKey: chapter.key,
+                    pages: chapterPages,
+                    startIndex: focusIndex,
+                    source: source
+                )
+            }
+            let targetPage: Int
+            if
+                splitWideImages,
+                let key = splitPageCacheKey,
+                let pos = savedSplitPosition(for: key),
+                pos.page == clampedStart,
+                splitPages[pos.page] != nil
+            {
+                let first = firstDisplayPage(forActual: pos.page)
+                let last = lastDisplayPage(forActual: pos.page)
+                targetPage = min(first + pos.offset, last)
+            } else {
+                targetPage = firstDisplayPage(forActual: clampedStart)
+            }
+            move(toPage: max(1, min(targetPage, displayPageCount)), animated: false)
         }
     }
 

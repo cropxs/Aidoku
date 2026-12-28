@@ -16,6 +16,7 @@ struct HorizontalScrubState {
     var isActive = false
     var revealedBottomBarForScrub = false
     var hideWorkItem: DispatchWorkItem?
+    var hudAnimationToken = 0
 }
 
 extension ReaderViewController {
@@ -43,10 +44,47 @@ extension ReaderViewController {
         twoFingerHorizontalScrubPanGesture = twoFingerPan
     }
 
-    func cancelHorizontalScrubAutoHide() {
+    func cancelHorizontalScrubAutoHide(hideHudIfIdle: Bool = true) {
         horizontalScrubState.hideWorkItem?.cancel()
         horizontalScrubState.hideWorkItem = nil
         horizontalScrubState.revealedBottomBarForScrub = false
+        if hideHudIfIdle && !horizontalScrubState.isActive {
+            dismissHorizontalScrubHud(animated: true)
+        }
+    }
+
+    func dismissHorizontalScrubHud(animated: Bool = true) {
+        horizontalScrubState.hideWorkItem?.cancel()
+        horizontalScrubState.hideWorkItem = nil
+        horizontalScrubState.hudAnimationToken += 1
+        let token = horizontalScrubState.hudAnimationToken
+
+        guard !scrubHudView.isHidden || scrubHudView.alpha > 0 else { return }
+
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0, options: .beginFromCurrentState) {
+                self.scrubHudView.alpha = 0
+            } completion: { _ in
+                guard self.horizontalScrubState.hudAnimationToken == token, !self.horizontalScrubState.isActive else { return }
+                self.scrubHudView.isHidden = true
+            }
+        } else {
+            scrubHudView.layer.removeAllAnimations()
+            scrubHudView.alpha = 0
+            scrubHudView.isHidden = true
+        }
+    }
+
+    func cancelHorizontalScrubForChapterSwitch() {
+        let wasActive = horizontalScrubState.isActive
+        let wasPending = horizontalScrubState.isPendingActivation
+        horizontalScrubState.isPendingActivation = false
+        horizontalScrubState.isActive = false
+        horizontalScrubState.revealedBottomBarForScrub = false
+        if wasActive || wasPending {
+            setVerticalScrollEnabled(true)
+        }
+        dismissHorizontalScrubHud(animated: false)
     }
 
     private var horizontalScrubMode: ReaderSettings.HorizontalScrubMode {
@@ -200,10 +238,9 @@ extension ReaderViewController {
     }
 
     @objc private func handleHorizontalScrub(_ gesture: UIPanGestureRecognizer) {
-        guard let totalPages = toolbarView.totalPages, totalPages > 1 else { return }
-
         switch gesture.state {
             case .began:
+                guard let totalPages = toolbarView.totalPages, totalPages > 1 else { return }
                 let translation = gesture.translation(in: view)
                 if gesture === horizontalScrubPanGesture && abs(translation.x) < 20 {
                     horizontalScrubState.isPendingActivation = true
@@ -216,6 +253,7 @@ extension ReaderViewController {
                 )
 
             case .changed:
+                guard let totalPages = toolbarView.totalPages, totalPages > 1 else { return }
                 let translation = gesture.translation(in: view)
                 if horizontalScrubState.isPendingActivation {
                     if abs(translation.y) > 14 && abs(translation.y) * 1.8 >= abs(translation.x) {
@@ -253,21 +291,33 @@ extension ReaderViewController {
 
                 guard horizontalScrubState.isActive else {
                     setVerticalScrollEnabled(true)
+                    if !scrubHudView.isHidden {
+                        dismissHorizontalScrubHud(animated: true)
+                    }
                     return
                 }
                 horizontalScrubState.isActive = false
 
                 let finalValue = horizontalScrubState.lastValue
-                toolbarView.sliderView.currentValue = finalValue
-                // Settle reader position BEFORE unlocking vertical scrolling so residual
-                // touch motion or deceleration never pulls the offset backward on release.
-                reader?.sliderStopped(value: finalValue)
-                setVerticalScrollEnabled(true)
-                updateScrubHud(totalPages: totalPages, progress: finalValue)
+                if let totalPages = toolbarView.totalPages, totalPages > 1, !isSwitchingChapter {
+                    toolbarView.sliderView.currentValue = finalValue
+                    // Settle reader position BEFORE unlocking vertical scrolling so residual
+                    // touch motion or deceleration never pulls the offset backward on release.
+                    reader?.sliderStopped(value: finalValue)
+                    setVerticalScrollEnabled(true)
+                    updateScrubHud(totalPages: totalPages, progress: finalValue)
+                } else {
+                    setVerticalScrollEnabled(true)
+                    dismissHorizontalScrubHud(animated: false)
+                    return
+                }
 
                 let shouldAutoHideBottomBar = horizontalScrubState.revealedBottomBarForScrub && statusBarHidden
+                horizontalScrubState.hideWorkItem?.cancel()
+                horizontalScrubState.hudAnimationToken += 1
+                let token = horizontalScrubState.hudAnimationToken
                 let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.horizontalScrubState.hudAnimationToken == token, !self.horizontalScrubState.isActive else { return }
                     UIView.animate(withDuration: 0.22, delay: 0, options: .beginFromCurrentState) {
                         self.scrubHudView.alpha = 0
                         if shouldAutoHideBottomBar && self.statusBarHidden {
@@ -275,6 +325,7 @@ extension ReaderViewController {
                             self.sliderExtensionView.alpha = 0
                         }
                     } completion: { _ in
+                        guard self.horizontalScrubState.hudAnimationToken == token, !self.horizontalScrubState.isActive else { return }
                         self.scrubHudView.isHidden = true
                         if shouldAutoHideBottomBar && self.statusBarHidden {
                             self.bottomBar.isHidden = true
@@ -292,7 +343,8 @@ extension ReaderViewController {
     }
 
     private func activateHorizontalScrub(anchorTranslationX: CGFloat, totalPages: Int) {
-        cancelHorizontalScrubAutoHide()
+        cancelHorizontalScrubAutoHide(hideHudIfIdle: false)
+        horizontalScrubState.hudAnimationToken += 1
         setVerticalScrollEnabled(false)
 
         horizontalScrubState.isActive = true

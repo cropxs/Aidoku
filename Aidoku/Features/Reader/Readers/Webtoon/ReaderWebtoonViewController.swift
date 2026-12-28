@@ -35,6 +35,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var loadingPrevious = false
     private var loadingNext = false
     private var isTrimmingChapters = false
+    private var chapterLoadTask: Task<Void, Never>?
 
     // The chapters currently shown in the reader view
     var chapters: [AidokuRunner.Chapter] = []
@@ -137,6 +138,7 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     }
 
     deinit {
+        chapterLoadTask?.cancel()
         autoScrollDisplayLink?.invalidate()
     }
 
@@ -1323,6 +1325,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func setChapter(_ chapter: AidokuRunner.Chapter, startPage: Int) {
+        chapterLoadTask?.cancel()
         scrubSettledOffsetY = nil
         scrubSettledUntil = 0
         lastScrubFocusPage = nil
@@ -1343,17 +1346,28 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
             }
         }
 
-        Task {
-            await viewModel.loadPages(chapter: chapter)
-            delegate?.setPages(viewModel.pages)
-            if viewModel.pages.isEmpty {
-                pages = []
-                await collectionNode.reloadData()
+        chapterLoadTask = Task { [weak self] in
+            guard let self else { return }
+            if isChapterChange {
+                // Cancel in-flight image fetches for the previous chapter (keeping its disk cache)
+                // so the source interpreter & network pool are completely free for getPageList.
+                await self.chapterLoader.pauseForChapterSwitch()
+            }
+            guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+
+            await self.viewModel.loadPages(chapter: chapter)
+            guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+
+            self.delegate?.setPages(self.viewModel.pages)
+            if self.viewModel.pages.isEmpty {
+                await self.chapterLoader.resumeAfterChapterSwitch()
+                self.pages = []
+                await self.collectionNode.reloadData()
                 return
             }
-            let sourceId = viewModel.source?.key ?? viewModel.manga.sourceKey
-            let imagePages = viewModel.pages
-            pages = [[
+            let sourceId = self.viewModel.source?.key ?? self.viewModel.manga.sourceKey
+            let imagePages = self.viewModel.pages
+            self.pages = [[
                 Page(
                     type: .prevInfoPage,
                     sourceId: sourceId,
@@ -1378,7 +1392,7 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
 
             // Immediately start sequential chapter loading without waiting for the user to scroll.
             let focusIndex = max(0, startPage - 1)
-            Task { [chapterLoader, source = viewModel.source] in
+            Task { [chapterLoader = self.chapterLoader, source = self.viewModel.source] in
                 await chapterLoader.registerChapter(
                     chapterKey: chapter.key,
                     pages: imagePages,
@@ -1387,20 +1401,21 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
                 )
             }
 
-            await collectionNode.reloadData()
-            zoomView.adjustContentSize()
+            await self.collectionNode.reloadData()
+            guard !Task.isCancelled, self.chapter?.id == chapter.id else { return }
+            self.zoomView.adjustContentSize()
 
             // scroll to first page
-            collectionNode.scrollToItem(
+            self.collectionNode.scrollToItem(
                 at: IndexPath(row: startPage, section: 0),
                 at: .top,
                 animated: false
             )
-            scrollView.contentOffset = collectionNode.contentOffset
+            self.scrollView.contentOffset = self.collectionNode.contentOffset
             // Activate full Texture preload range immediately on chapter open.
-            restorePreloadRange()
-            if infinite {
-                checkNextChapterPreloadIfNeeded()
+            self.restorePreloadRange()
+            if self.infinite {
+                self.checkNextChapterPreloadIfNeeded()
             }
         }
     }
